@@ -1,0 +1,28 @@
+# SwiftPM / Xcode build outputs
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# Built app bundles and distributable binaries
+*.app/
+build/
+*.apk
+*.apk.idsig
+*.zip
+*.mlmodelc/
+
+# Signing keystores and local capture/vault artifacts
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+theft/
+
+# macOS and editor metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+*~
