@@ -122,8 +122,11 @@ public final class VaultManager: @unchecked Sendable {
             AuditEvent(kind: .vaultCreated, detail: "Initialized hardware-bound vault for \(ownerName)"),
             masterKey: masterKey
         )
+        let faceAuditDetail = templates.isEmpty
+            ? "Initialized without face templates (no camera detected — Password / PIN mode)"
+            : "Enrolled \(templates.count) owner face templates (\(engineKind))"
         try appendAuditEvent(
-            AuditEvent(kind: .faceEnrolled, detail: "Enrolled \(templates.count) owner face templates (\(engineKind))"),
+            AuditEvent(kind: .faceEnrolled, detail: faceAuditDetail),
             masterKey: masterKey
         )
         return manifest

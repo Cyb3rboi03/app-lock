@@ -183,4 +183,101 @@ struct StubAndVaultTests {
         try vault.restoreAppPermanently(id: record.id, masterKey: key)
         #expect(FileManager.default.fileExists(atPath: dummyAppURL.path))
     }
+
+    @Test("Camera auto-detection policy makes face mandatory with camera and optional without camera")
+    func cameraRequirementPolicyMatrix() throws {
+        // 1. Computer HAS camera and face enrolled -> face verification mandatory, silent background allowed
+        let withCamEnrolled = CameraRequirementPolicy.evaluate(
+            cameraDetected: true,
+            enrolledFaceCount: 5,
+            allowFaceSetting: false, // even if stale toggle was false, detected camera enforces face unlock
+            silentBackgroundOnlySetting: true
+        )
+        #expect(withCamEnrolled.isFaceEnrollmentMandatory)
+        #expect(!withCamEnrolled.isFaceEnrollmentRequiredNow)
+        #expect(withCamEnrolled.isFaceVerificationActive)
+        #expect(!withCamEnrolled.isPasswordUnlockForced)
+        #expect(withCamEnrolled.shouldUseSilentBackgroundOnly)
+
+        // 2. Computer HAS camera but NO face enrolled yet -> enrollment required now, password allowed until scanned
+        let withCamUnenrolled = CameraRequirementPolicy.evaluate(
+            cameraDetected: true,
+            enrolledFaceCount: 0,
+            allowFaceSetting: true,
+            silentBackgroundOnlySetting: true
+        )
+        #expect(withCamUnenrolled.isFaceEnrollmentMandatory)
+        #expect(withCamUnenrolled.isFaceEnrollmentRequiredNow)
+        #expect(!withCamUnenrolled.isFaceVerificationActive)
+        #expect(withCamUnenrolled.isPasswordUnlockForced)
+        #expect(!withCamUnenrolled.shouldUseSilentBackgroundOnly)
+
+        // 3. Computer has NO camera (new setup without camera) -> optional face, force password fallback & disable silent deny
+        let noCamUnenrolled = CameraRequirementPolicy.evaluate(
+            cameraDetected: false,
+            enrolledFaceCount: 0,
+            allowFaceSetting: true,
+            silentBackgroundOnlySetting: true
+        )
+        #expect(!noCamUnenrolled.isFaceEnrollmentMandatory)
+        #expect(!noCamUnenrolled.isFaceEnrollmentRequiredNow)
+        #expect(!noCamUnenrolled.isFaceVerificationActive)
+        #expect(noCamUnenrolled.isPasswordUnlockForced)
+        #expect(!noCamUnenrolled.shouldUseSilentBackgroundOnly)
+
+        // 4. Computer previously enrolled, webcam now unplugged -> graceful password unlock without silent lockout
+        let noCamEnrolled = CameraRequirementPolicy.evaluate(
+            cameraDetected: false,
+            enrolledFaceCount: 5,
+            allowFaceSetting: true,
+            silentBackgroundOnlySetting: true
+        )
+        #expect(!noCamEnrolled.isFaceEnrollmentMandatory)
+        #expect(!noCamEnrolled.isFaceVerificationActive)
+        #expect(noCamEnrolled.isPasswordUnlockForced)
+        #expect(!noCamEnrolled.shouldUseSilentBackgroundOnly)
+    }
+
+    @Test("Vault initializes cleanly without face templates when no camera is available and upgrades later")
+    func vaultInitializeWithoutCameraAndUpgradeLater() throws {
+        let vaultBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("applock-nocam-vault-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultBase, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: vaultBase) }
+
+        let vault = VaultManager(
+            baseDirectory: vaultBase,
+            secretStore: InMemorySecretStore(),
+            hardwareIdentity: MockHardwareIdentity(uuid: "NO-CAM-DESKTOP-001")
+        )
+        let manifest = try vault.initializeVault(
+            ownerName: "DesktopOwner",
+            recoveryPassphrase: "DesktopPassword123",
+            templates: [],
+            engineKind: "Password / PIN Only (No Camera)"
+        )
+        #expect(manifest.profile?.sampleCount == 0)
+
+        let key = try vault.unwrapMasterKeyForThisLaptop()
+        let emptyProfile = try vault.loadEnrolledProfile(masterKey: key)
+        #expect(emptyProfile.templates.isEmpty)
+
+        // Later user plugs in a USB camera and enrolls face templates
+        let template = EnrolledFaceTemplate(
+            poseLabel: "Front Neutral",
+            coreMLEmbedding: nil,
+            visionFeaturePrint: [0.6, 0.8],
+            textureDescriptor: [0.5, 0.5],
+            geometricDescriptor: [0.5, 0.5, 0.707]
+        )
+        let upgraded = try vault.updateEnrolledProfile(
+            ownerName: "DesktopOwner",
+            templates: [template],
+            engineKind: "Apple Vision",
+            masterKey: key
+        )
+        #expect(upgraded.profile?.sampleCount == 1)
+        let loadedAfter = try vault.loadEnrolledProfile(masterKey: key)
+        #expect(loadedAfter.templates.count == 1)
+    }
 }

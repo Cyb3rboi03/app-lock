@@ -16,6 +16,10 @@ Security suite for **macOS**, **Windows 10 / 11**, and **Android** that provides
 - **Hardware-Bound Key Slots (`VaultManager`, `MacHardwareIdentity`, `MacOSKeychainStore`)**:
   - **Device Slot**: Master Key wrapped with `HKDF(IOPlatformUUID || KeychainSecret)` (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), ensuring encrypted `.applock` files cannot be decrypted on another Mac.
   - **Recovery Slot**: Master Key wrapped with `PBKDF2-HMAC-SHA256` (310,000 iterations) from your Master Recovery Passphrase.
+- **Automatic Camera Detection (`CameraManager`, `CameraRequirementPolicy`)**:
+  - Automatically detects whether the computer has a built-in or external camera.
+  - **Camera Detected**: Owner Face Recognition enrollment & verification is **mandatory** (alongside optional fallback Password / PIN).
+  - **No Camera Facility**: Face enrollment & webcam checks become **optional** so desktop computers without a camera work cleanly using your **App Lock Password / PIN** (and prompt for Face Enrollment automatically if a webcam is connected later).
 - **Face Recognition & Anti-Spoof Liveness (`FaceRecognitionEngine`, `FaceAlignment`, `FaceGeometry`, `LivenessTracker`)**:
   - Eye-aligned canonical face crop + luminance normalization (`CoreImage`).
   - Built-in Apple `Vision` biometric fusion (`VNGenerateImageFeaturePrintRequest` + 26-D scale/rotation-invariant landmark geometry) AND automatic support for dropping in any `MobileFaceNet.mlmodel` / `FaceNet.mlmodel` / `.mlpackage` / `.mlmodelc` in **Security & Face > Import CoreML Face Model**.

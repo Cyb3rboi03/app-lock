@@ -29,6 +29,7 @@ public struct EnrollmentWizardView: View {
     @State private var requireBlinkLiveness: Bool = true
 
     @State private var cameraManager = CameraManager()
+    @State private var cameraDetected: Bool = CameraManager.hasAvailableCamera()
     @State private var capturedTemplates: [EnrolledFaceTemplate] = []
     @State private var latestAnalysis: FaceAnalysisResult = .noFace
     @State private var cameraReady = false
@@ -59,11 +60,15 @@ public struct EnrollmentWizardView: View {
         }
         .frame(width: 660, height: 590)
         .onAppear {
+            cameraDetected = CameraManager.hasAvailableCamera()
+            if !cameraDetected {
+                allowPasswordUnlock = true
+            }
             if let existing = appState.manifest {
                 ownerName = existing.profile?.ownerName ?? ownerName
                 unlockPolicy = existing.settings.unlockPolicy
                 defaultLockMode = existing.settings.defaultLockMode
-                allowPasswordUnlock = existing.settings.allowPasswordUnlock
+                allowPasswordUnlock = cameraDetected ? existing.settings.allowPasswordUnlock : true
                 requireBlinkLiveness = existing.settings.requireBlinkLiveness
                 if isReenrollment {
                     step = .faceCapture
@@ -71,11 +76,19 @@ public struct EnrollmentWizardView: View {
             }
         }
         .onChange(of: step) { _, newValue in
-            if newValue == .faceCapture {
+            cameraDetected = CameraManager.hasAvailableCamera()
+            if newValue == .faceCapture && cameraDetected {
                 startCamera()
             } else {
                 cameraManager.stop()
+                cameraReady = false
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
+            refreshCameraState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
+            refreshCameraState()
         }
         .onDisappear {
             cameraManager.stop()
@@ -90,9 +103,7 @@ public struct EnrollmentWizardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(isReenrollment ? "Re-Enroll Owner Face" : "Set Up AppLock")
                     .font(.title3.weight(.semibold))
-                Text(step == .securitySetup
-                     ? "Step 1 of 2: Set App Lock Password/PIN & Biometric options"
-                     : "Step 2 of 2: Scan \(posePrompts.count) face angles for biometric unlock")
+                Text(headerSubtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -103,6 +114,22 @@ public struct EnrollmentWizardView: View {
 
     private var securitySetupView: some View {
         Form {
+            Section("Camera Auto-Detection") {
+                if cameraDetected {
+                    Label("Camera Detected — Face Recognition Mandatory", systemImage: "checkmark.shield.fill")
+                        .foregroundStyle(.green)
+                    Text("A camera was detected on this computer, so scanning \(posePrompts.count) owner face angles in the next step is required.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label("No Camera Detected — Face Recognition Optional", systemImage: "video.slash.fill")
+                        .foregroundStyle(.orange)
+                    Text("No camera facility was found on this computer. Face enrollment is optional — you can finish setup using Password / PIN mode. If you connect a webcam later, AppLock will automatically detect it and ask to enroll your face.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Owner") {
                 TextField("Owner Name", text: $ownerName)
             }
@@ -118,7 +145,13 @@ public struct EnrollmentWizardView: View {
             }
 
             Section("Unlock Biometrics & Lock Mode") {
-                Toggle("Show Password / PIN input on lock screen", isOn: $allowPasswordUnlock)
+                Toggle("Show Password / PIN input on lock screen", isOn: cameraDetected ? $allowPasswordUnlock : .constant(true))
+                    .disabled(!cameraDetected)
+                if !cameraDetected {
+                    Text("Always enabled when no camera is connected.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Require blink / head-turn liveness (blocks photo spoofs)", isOn: $requireBlinkLiveness)
                 Picker("Default Lock Behavior", selection: $defaultLockMode) {
                     ForEach(LockMode.allCases, id: \.self) { mode in
@@ -160,7 +193,11 @@ public struct EnrollmentWizardView: View {
                                     Image(systemName: "video.slash")
                                         .font(.title)
                                         .foregroundStyle(.secondary)
-                                    Text(cameraError ?? "Starting FaceTime camera...")
+                                    Text(cameraDetected
+                                         ? (cameraError ?? "Starting camera...")
+                                         : (isReenrollment
+                                            ? "No camera detected. Connect a camera to enroll your owner face."
+                                            : "No camera detected — Face Recognition is optional. Click 'Finish Without Face' below or connect a webcam."))
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center)
@@ -215,7 +252,9 @@ public struct EnrollmentWizardView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(
-                            (latestAnalysis.visionFeaturePrint == nil && latestAnalysis.coreMLEmbedding == nil)
+                            !cameraDetected
+                            || !cameraReady
+                            || (latestAnalysis.visionFeaturePrint == nil && latestAnalysis.coreMLEmbedding == nil)
                             || latestAnalysis.geometricDescriptor == nil
                             || capturedTemplates.count >= posePrompts.count
                         )
@@ -262,6 +301,17 @@ public struct EnrollmentWizardView: View {
         }
     }
 
+    private var headerSubtitle: String {
+        if step == .securitySetup {
+            return cameraDetected
+                ? "Step 1 of 2: Set App Lock Password/PIN & Biometric options (Camera detected — face scan mandatory)"
+                : "Step 1 of 2: Set App Lock Password/PIN (No camera detected — face scan optional)"
+        }
+        return cameraDetected
+            ? "Step 2 of 2: Scan \(posePrompts.count) face angles for mandatory biometric unlock"
+            : "Step 2 of 2 (Optional): Connect a camera to scan face angles, or finish in Password mode"
+    }
+
     private var footer: some View {
         HStack {
             if step == .faceCapture && !isReenrollment {
@@ -275,41 +325,83 @@ public struct EnrollmentWizardView: View {
             }
             Spacer()
             if step == .securitySetup {
-                Button("Continue to Face Scan") {
-                    validateStepOne()
+                if cameraDetected || isReenrollment {
+                    Button("Continue to Face Scan") {
+                        if validateStepOne() {
+                            step = .faceCapture
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Connect Camera / Scan Face (Optional)") {
+                        if validateStepOne() {
+                            step = .faceCapture
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Finish Setup (Password Only)") {
+                        if validateStepOne() {
+                            finishEnrollment(allowEmptyWhenNoCamera: true)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if !cameraDetected && !isReenrollment {
+                Button("Finish Without Face") {
+                    finishEnrollment(allowEmptyWhenNoCamera: true)
                 }
                 .buttonStyle(.borderedProminent)
             } else {
                 Button(isReenrollment ? "Save Face Profile" : "Finish Setup") {
-                    finishEnrollment()
+                    finishEnrollment(allowEmptyWhenNoCamera: false)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(capturedTemplates.count < posePrompts.count)
+                .disabled(!cameraDetected || capturedTemplates.count < posePrompts.count)
             }
         }
         .padding(16)
     }
 
-    private func validateStepOne() {
+    private func refreshCameraState() {
+        let detected = CameraManager.hasAvailableCamera()
+        cameraDetected = detected
+        if !detected {
+            allowPasswordUnlock = true
+            cameraManager.stop()
+            cameraReady = false
+        } else if step == .faceCapture && !cameraReady {
+            startCamera()
+        }
+    }
+
+    @discardableResult
+    private func validateStepOne() -> Bool {
         formError = nil
         guard !ownerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             formError = "Enter an owner name."
-            return
+            return false
         }
         if !isReenrollment {
             guard appLockPassword.count >= 4 else {
                 formError = "Password / PIN must be at least 4 characters."
-                return
+                return false
             }
             guard appLockPassword == confirmPassword else {
                 formError = "Passwords do not match."
-                return
+                return false
             }
         }
-        step = .faceCapture
+        return true
     }
 
     private func startCamera() {
+        guard CameraManager.hasAvailableCamera() else {
+            cameraDetected = false
+            cameraReady = false
+            cameraError = "No camera detected on this computer."
+            return
+        }
+        cameraDetected = true
         Task {
             let granted = await CameraManager.requestCameraPermission()
             guard granted else {
@@ -356,19 +448,36 @@ public struct EnrollmentWizardView: View {
         capturedTemplates.append(template)
     }
 
-    private func finishEnrollment() {
+    private func finishEnrollment(allowEmptyWhenNoCamera: Bool = false) {
+        let liveCameraPresent = CameraManager.hasAvailableCamera()
+        cameraDetected = liveCameraPresent
+        let templatesToSave: [EnrolledFaceTemplate]
+        if liveCameraPresent || isReenrollment {
+            guard liveCameraPresent && capturedTemplates.count >= posePrompts.count else {
+                formError = liveCameraPresent
+                    ? "Camera detected: capture all \(posePrompts.count) face angles before finishing."
+                    : "Connect a camera to enroll your owner face."
+                return
+            }
+            templatesToSave = capturedTemplates
+        } else {
+            guard allowEmptyWhenNoCamera || capturedTemplates.count >= posePrompts.count else { return }
+            templatesToSave = capturedTemplates
+        }
+
         do {
             var settings = appState.manifest?.settings ?? VaultSettings()
             settings.unlockPolicy = .faceOrLaptopFallback
             settings.defaultLockMode = defaultLockMode
-            settings.allowPasswordUnlock = allowPasswordUnlock
+            settings.allowFaceUnlock = true
+            settings.allowPasswordUnlock = liveCameraPresent ? allowPasswordUnlock : true
             settings.requireBlinkLiveness = requireBlinkLiveness
 
             cameraManager.stop()
             try appState.completeEnrollment(
                 ownerName: ownerName.trimmingCharacters(in: .whitespacesAndNewlines),
                 recoveryPassphrase: appLockPassword,
-                templates: capturedTemplates,
+                templates: templatesToSave,
                 settings: settings
             )
             dismiss()

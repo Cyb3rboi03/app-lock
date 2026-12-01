@@ -25,9 +25,18 @@ public struct UnlockPromptView: View {
     @State private var appLockPassword = ""
     @State private var showHiddenRecovery = false
     @State private var authError: String?
+    @FocusState private var isPasswordFocused: Bool
 
     private var settings: VaultSettings {
         appState.manifest?.settings ?? VaultSettings()
+    }
+
+    private var cameraPolicy: CameraRequirementPolicy {
+        appState.currentCameraPolicy
+    }
+
+    private var shouldShowPasswordField: Bool {
+        settings.allowPasswordUnlock || showHiddenRecovery || cameraPolicy.isPasswordUnlockForced
     }
 
     public init(request: UnlockSessionRequest) {
@@ -52,8 +61,8 @@ public struct UnlockPromptView: View {
                 Spacer()
             }
 
-            // 1. Live Facial Recognition Viewfinder
-            if settings.allowFaceUnlock {
+            // 1. Live Facial Recognition Viewfinder (auto-detected camera + enrolled owner profile)
+            if cameraPolicy.isFaceVerificationActive {
                 ZStack {
                     if cameraReady {
                         CameraPreviewView(session: cameraManager.captureSession)
@@ -99,17 +108,41 @@ public struct UnlockPromptView: View {
                     ProgressView(value: min(1.0, max(0.0, currentScore)))
                         .tint(currentScore >= settings.matchThreshold && livenessPassed ? .green : .blue)
                 }
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: cameraPolicy.cameraDetected ? "faceid" : "video.slash.fill")
+                        .font(.title2)
+                        .foregroundStyle(cameraPolicy.cameraDetected ? .orange : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cameraPolicy.cameraDetected
+                             ? "Camera Detected — Enroll Owner Face in AppLock"
+                             : "No Camera Detected — Password / PIN Mode")
+                            .font(.callout.weight(.semibold))
+                        Text(cameraPolicy.cameraDetected
+                             ? "Unlock below with your Password/PIN, then finish mandatory Face Enrollment in AppLock."
+                             : "Face recognition is optional on computers without a camera. Enter your App Lock Password or PIN below.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.secondary.opacity(0.10))
+                )
             }
 
             Divider()
 
-            // 2. Password / PIN Entry (always directly available just like mobile AppLock)
-            if settings.allowPasswordUnlock || showHiddenRecovery {
+            // 2. Password / PIN Entry (always shown when optional/no-camera mode applies)
+            if shouldShowPasswordField {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill")
                         .foregroundStyle(.secondary)
                     SecureField("Enter App Lock Password or PIN", text: $appLockPassword)
                         .textFieldStyle(.roundedBorder)
+                        .focused($isPasswordFocused)
                         .onSubmit { verifyPassword() }
                     Button("Unlock") {
                         verifyPassword()
@@ -127,7 +160,7 @@ public struct UnlockPromptView: View {
 
             // 3. Cancel Footer
             HStack(spacing: 10) {
-                if !settings.allowPasswordUnlock {
+                if !shouldShowPasswordField {
                     Button(showHiddenRecovery ? "Hide Password" : "Use Recovery Password") {
                         showHiddenRecovery.toggle()
                     }
@@ -145,8 +178,22 @@ public struct UnlockPromptView: View {
         .padding(22)
         .frame(width: 490)
         .onAppear {
-            if settings.allowFaceUnlock {
+            appState.refreshCameraAvailability()
+            if cameraPolicy.isFaceVerificationActive {
                 startLiveFaceVerification()
+            } else {
+                isPasswordFocused = true
+            }
+        }
+        .onChange(of: appState.isCameraAvailable) { _, available in
+            if available && cameraPolicy.isFaceVerificationActive {
+                if !cameraReady {
+                    startLiveFaceVerification()
+                }
+            } else {
+                cameraManager.stop()
+                cameraReady = false
+                isPasswordFocused = true
             }
         }
         .onDisappear {
@@ -191,6 +238,14 @@ public struct UnlockPromptView: View {
             } catch {
                 await MainActor.run {
                     authError = error.localizedDescription
+                }
+                return
+            }
+
+            guard !enrolledProfile.templates.isEmpty else {
+                await MainActor.run {
+                    cameraError = "No owner face templates enrolled yet. Unlock with App Lock Password below."
+                    isPasswordFocused = true
                 }
                 return
             }

@@ -85,6 +85,28 @@ public struct DashboardView: View {
                 if !appState.isInitialized {
                     uninitializedBanner
                 } else {
+                    if appState.needsMandatoryFaceEnrollment {
+                        HStack(spacing: 12) {
+                            Image(systemName: "video.badge.checkmark")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Camera Detected — Face Recognition Enrollment Required")
+                                    .font(.callout.weight(.semibold))
+                                Text("Your computer now has a camera available. Complete your 5-angle owner face scan to activate mandatory biometric lock protection.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Enroll Face Now") {
+                                isReenrolling = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.orange.opacity(0.14))
+                        Divider()
+                    }
                     switch selectedTab {
                     case .applications:
                         applicationsTabView
@@ -147,9 +169,18 @@ public struct DashboardView: View {
 
     private var uninitializedBanner: some View {
         ContentUnavailableView {
-            Label("Lock Your Mac Apps, Files & Folders with Face Recognition", systemImage: "faceid")
+            Label(
+                appState.isCameraAvailable
+                    ? "Lock Your Mac Apps, Files & Folders with Face Recognition"
+                    : "Lock Apps, Files & Folders (No Camera Detected — Password Mode)",
+                systemImage: appState.isCameraAvailable ? "faceid" : "lock.shield.fill"
+            )
         } description: {
-            Text("Set up an App Lock Password/PIN and enroll your face. Whenever anyone opens a locked app, file, or folder, AppLock verifies your face silently in the background or asks for your Password.")
+            Text(
+                appState.isCameraAvailable
+                    ? "Camera detected on this computer: Face Recognition is mandatory during setup alongside your App Lock Password/PIN."
+                    : "No camera facility detected on this computer: Face Recognition is optional. Set up AppLock with your Password/PIN, and connect a camera anytime later if you want Face Unlock."
+            )
         } actions: {
             Button("Set Up AppLock") {
                 appState.isEnrollmentPresented = true
@@ -788,34 +819,63 @@ public struct DashboardView: View {
 
     private var settingsTabView: some View {
         let current = appState.manifest?.settings ?? VaultSettings()
+        let sampleCount = appState.manifest?.profile?.sampleCount ?? 0
+        let policy = appState.currentCameraPolicy
         return Form {
             Section("Biometric Profile") {
                 LabeledContent("Owner", value: appState.manifest?.profile?.ownerName ?? "Not enrolled")
-                LabeledContent("Face Templates", value: "\(appState.manifest?.profile?.sampleCount ?? 0) encrypted angles")
+                LabeledContent("Camera Auto-Detection", value: appState.isCameraAvailable
+                               ? "Detected (Face Recognition Mandatory)"
+                               : "Not Detected (Face Recognition Optional)")
+                LabeledContent("Face Templates", value: sampleCount > 0
+                               ? "\(sampleCount) encrypted angles"
+                               : "0 (Password / PIN mode)")
                 LabeledContent("Face Engine", value: appState.activeFaceEngineDescription)
                 LabeledContent("Hardware Mac Binding", value: "IOPlatformUUID (\(appState.hardwareUUIDShort)) + Keychain")
 
-                if appState.needsStrictFaceReenrollment {
+                if appState.needsMandatoryFaceEnrollment {
+                    Label("Camera detected with no face profile yet — Face Recognition is mandatory when a camera is available. Click 'Enroll Owner Face' below.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if appState.needsStrictFaceReenrollment {
                     Label("Re-Enroll Owner Face Recommended (Strict Anti-Stranger Texture) — your existing profile uses legacy descriptors without inner-face texture verification.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
 
                 HStack {
-                    Button("Re-Enroll Owner Face") {
+                    Button(sampleCount == 0 ? "Enroll Owner Face" : "Re-Enroll Owner Face") {
                         isReenrolling = true
                     }
+                    .disabled(!appState.isCameraAvailable)
                     Button("Import CoreML Face Model (.mlmodel)") {
                         pickCoreMLModel()
                     }
+                }
+                if !appState.isCameraAvailable {
+                    Text("Connect a built-in or USB camera to enroll Face Recognition (optional without camera).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
             Section("Unlock Methods on Lock Screen") {
                 Toggle("Silent background face check only (never show Unlock popup on locked apps)", isOn: binding(for: current, keyPath: \.silentBackgroundOnly))
+                    .disabled(!policy.isFaceVerificationActive)
                 Toggle("Silent background face unlock (unlocks without opening AppLock)", isOn: binding(for: current, keyPath: \.backgroundFaceUnlock))
-                Toggle("Face Recognition (Webcam)", isOn: binding(for: current, keyPath: \.allowFaceUnlock))
-                Toggle("App Lock Password / PIN", isOn: binding(for: current, keyPath: \.allowPasswordUnlock))
+                    .disabled(!policy.isFaceVerificationActive)
+                Toggle("Face Recognition (Webcam)", isOn: .constant(appState.isCameraAvailable && sampleCount > 0))
+                    .disabled(true)
+                Text(appState.isCameraAvailable
+                     ? "Mandatory whenever a camera is connected to this computer."
+                     : "Optional — inactive while no camera is detected (automatically activates when a camera is connected).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(
+                    "App Lock Password / PIN",
+                    isOn: policy.isPasswordUnlockForced ? .constant(true) : binding(for: current, keyPath: \.allowPasswordUnlock)
+                )
+                .disabled(policy.isPasswordUnlockForced)
                 Toggle("Require blink / head-turn liveness on fallback screen", isOn: binding(for: current, keyPath: \.requireBlinkLiveness))
                 Toggle("Capture intruder photo in 'theft' folder on failed unlock", isOn: binding(for: current, keyPath: \.captureTheftPhotos))
                 HStack {

@@ -282,10 +282,21 @@ namespace AppLockWindows
                 try { activeOverlay.Close(); } catch { }
             }
 
+            bool hasFaceProfile = false;
+            try
+            {
+                VaultManifest m = vault.LoadManifest();
+                byte[] k = vault.UnwrapMasterKeyForThisPC();
+                EnrolledOwnerProfile prof = vault.LoadBiometrics(k);
+                hasFaceProfile = (m == null || m.Settings == null || m.Settings.AllowFaceUnlock)
+                    && prof != null && prof.Templates != null && prof.Templates.Count > 0;
+            }
+            catch { }
+
             activeOverlayTargetId = app.Id;
             var form = new Form();
             form.Text = "AppLock - Unlock Required";
-            form.Size = new Size(440, 290);
+            form.Size = new Size(440, hasFaceProfile ? 290 : 235);
             form.StartPosition = FormStartPosition.CenterScreen;
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
@@ -301,7 +312,9 @@ namespace AppLockWindows
             lblTitle.AutoSize = true;
 
             var lblSub = new Label();
-            lblSub.Text = "Verify with Owner Face Recognition or AppLock Password / PIN";
+            lblSub.Text = hasFaceProfile
+                ? "Verify with Owner Face Recognition or AppLock Password / PIN"
+                : "No camera face profile enrolled — enter AppLock Password / PIN";
             lblSub.Font = new Font("Segoe UI", 9.5f);
             lblSub.ForeColor = Color.FromArgb(148, 163, 184);
             lblSub.Location = new Point(22, 52);
@@ -316,11 +329,13 @@ namespace AppLockWindows
             btnFace.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             btnFace.Location = new Point(22, 86);
             btnFace.Size = new Size(380, 38);
+            btnFace.Visible = hasFaceProfile;
 
+            int pwdY = hasFaceProfile ? 140 : 92;
             var pwdBox = new TextBox();
             pwdBox.UseSystemPasswordChar = true;
             pwdBox.Font = new Font("Segoe UI", 11f);
-            pwdBox.Location = new Point(22, 140);
+            pwdBox.Location = new Point(22, pwdY);
             pwdBox.Size = new Size(276, 30);
 
             var btnPwd = new Button();
@@ -328,13 +343,13 @@ namespace AppLockWindows
             btnPwd.BackColor = Color.FromArgb(30, 41, 59);
             btnPwd.ForeColor = Color.White;
             btnPwd.FlatStyle = FlatStyle.Flat;
-            btnPwd.Location = new Point(306, 139);
+            btnPwd.Location = new Point(306, pwdY - 1);
             btnPwd.Size = new Size(96, 32);
 
             var lblStatus = new Label();
             lblStatus.Text = "";
             lblStatus.ForeColor = Color.FromArgb(248, 113, 113);
-            lblStatus.Location = new Point(22, 182);
+            lblStatus.Location = new Point(22, pwdY + 42);
             lblStatus.Size = new Size(380, 36);
 
             btnFace.Click += delegate
@@ -441,6 +456,7 @@ namespace AppLockWindows
                     snap["files"] = new List<object>();
                     snap["theftPhotos"] = new List<string>();
                     snap["events"] = new List<object>();
+                    snap["enrolledFaceCount"] = 0;
                     snap["settings"] = new VaultSettings();
                     return snap;
                 }
@@ -498,7 +514,18 @@ namespace AppLockWindows
                 }
 
                 List<AuditEvent> events = new List<AuditEvent>();
-                try { events = vault.LoadAuditEvents(vault.UnwrapMasterKeyForThisPC()); } catch { }
+                int enrolledFaceCount = 0;
+                try
+                {
+                    byte[] key = vault.UnwrapMasterKeyForThisPC();
+                    events = vault.LoadAuditEvents(key);
+                    EnrolledOwnerProfile profile = vault.LoadBiometrics(key);
+                    if (profile != null && profile.Templates != null)
+                    {
+                        enrolledFaceCount = profile.Templates.Count;
+                    }
+                }
+                catch { }
 
                 snap["lockedAppsCount"] = lockedApps;
                 snap["lockedFilesCount"] = lockedFiles;
@@ -507,6 +534,7 @@ namespace AppLockWindows
                 snap["files"] = m.Files;
                 snap["theftPhotos"] = theftFiles;
                 snap["events"] = events;
+                snap["enrolledFaceCount"] = enrolledFaceCount;
                 snap["settings"] = m.Settings ?? new VaultSettings();
                 return snap;
             }
@@ -519,12 +547,16 @@ namespace AppLockWindows
                 string owner = payload.ContainsKey("ownerName") ? Convert.ToString(payload["ownerName"]) : Environment.UserName;
                 string pwd = payload.ContainsKey("password") ? Convert.ToString(payload["password"]) : "";
                 string rec = payload.ContainsKey("recoveryPassphrase") ? Convert.ToString(payload["recoveryPassphrase"]) : "";
+                bool cameraAvailable = !payload.ContainsKey("cameraAvailable") || Convert.ToBoolean(payload["cameraAvailable"]);
 
                 var templates = ParseSampleTemplates(payload);
                 VaultManifest created;
-                byte[] masterKey = vault.SetupVault(owner, pwd, rec, templates, out created);
+                byte[] masterKey = vault.SetupVault(owner, pwd, rec, templates, cameraAvailable, out created);
                 guard.UpdateApps(created.Apps);
-                vault.AppendAudit("setup", "AppLock", "Initialized Windows AppLock vault & owner face profile", "", masterKey);
+                string auditDetail = (templates != null && templates.Count > 0)
+                    ? "Initialized Windows AppLock vault & owner face profile"
+                    : "Initialized Windows AppLock vault in Password / PIN mode (no camera detected)";
+                vault.AppendAudit("setup", "AppLock", auditDetail, "", masterKey);
 
                 return new Dictionary<string, object> { { "ok", true } };
             }
@@ -920,7 +952,11 @@ namespace AppLockWindows
             Dictionary<string, object> payload,
             out string message)
         {
-            if (payload.ContainsKey("password") && (m.Settings == null || m.Settings.AllowPasswordUnlock))
+            EnrolledOwnerProfile profile = vault.LoadBiometrics(key);
+            bool hasFaceTemplates = profile != null && profile.Templates != null && profile.Templates.Count > 0;
+            bool allowPwd = (m.Settings == null || m.Settings.AllowPasswordUnlock) || !hasFaceTemplates;
+
+            if (payload.ContainsKey("password") && allowPwd)
             {
                 string candidate = Convert.ToString(payload["password"]);
                 if (WinCryptoVault.VerifyPassword(candidate, m.PasswordSaltBase64, m.PasswordHashBase64))
@@ -935,8 +971,12 @@ namespace AppLockWindows
 
             if (payload.ContainsKey("faceImageBase64") && (m.Settings == null || m.Settings.AllowFaceUnlock))
             {
+                if (!hasFaceTemplates)
+                {
+                    message = "No owner face profile enrolled on this PC (set up without camera). Unlock with AppLock Password or enroll a face when a camera is connected.";
+                    return false;
+                }
                 byte[] img = DecodeBase64Safe(Convert.ToString(payload["faceImageBase64"]));
-                EnrolledOwnerProfile profile = vault.LoadBiometrics(key);
                 double thresh = (m.Settings != null && m.Settings.MatchThreshold > 0.5) ? m.Settings.MatchThreshold : 0.78;
                 BestFaceEvaluation eval = WinBiometrics.EvaluateImageBytes(img, profile, thresh);
                 if (eval.Match != null && eval.Match.Matched)

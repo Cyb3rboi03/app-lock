@@ -49,6 +49,17 @@ namespace AppLockWindows
             List<EnrolledFaceTemplate> templates,
             out VaultManifest createdManifest)
         {
+            return SetupVault(ownerName, appLockPassword, recoveryPassphrase, templates, true, out createdManifest);
+        }
+
+        public byte[] SetupVault(
+            string ownerName,
+            string appLockPassword,
+            string recoveryPassphrase,
+            List<EnrolledFaceTemplate> templates,
+            bool cameraAvailable,
+            out VaultManifest createdManifest)
+        {
             if (string.IsNullOrEmpty(appLockPassword) || appLockPassword.Length < 4)
             {
                 throw new ArgumentException("App Lock password must be at least 4 characters.");
@@ -57,9 +68,13 @@ namespace AppLockWindows
             {
                 throw new ArgumentException("Recovery passphrase must be at least 8 characters.");
             }
-            if (templates == null || templates.Count == 0)
+            if (templates == null)
             {
-                throw new ArgumentException("At least one enrolled owner face angle is required.");
+                templates = new List<EnrolledFaceTemplate>();
+            }
+            if (cameraAvailable && templates.Count == 0)
+            {
+                throw new ArgumentException("Camera detected on this PC: at least one enrolled owner face angle is required.");
             }
 
             EnsureDirectories();
@@ -78,6 +93,8 @@ namespace AppLockWindows
             manifest.RecoveryWrappedKeyBase64 = Convert.ToBase64String(recWrapped);
             manifest.PasswordSaltBase64 = Convert.ToBase64String(pwdSalt);
             manifest.PasswordHashBase64 = pwdHash;
+            manifest.Settings.AllowFaceUnlock = true;
+            manifest.Settings.AllowPasswordUnlock = true;
             manifest.Settings.MobileAccessToken = WinCryptoVault.GenerateHexToken(24);
 
             var profile = new EnrolledOwnerProfile();

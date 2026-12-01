@@ -478,14 +478,16 @@ namespace AppLockWindows
   <div id=""unlockPage"" style=""display:none;max-width:480px;margin:20px auto;"">
     <div class=""card"">
       <h2 id=""unlockTitle"" style=""margin-top:0;"">Unlock Protected Item</h2>
-      <div class=""sub"" style=""margin-bottom:12px;"">Owner Face Recognition or AppLock Password (separate from Windows PIN).</div>
-      <video id=""uVideo"" autoplay playsinline muted style=""margin-bottom:10px;""></video>
-      <div id=""uStatus"" class=""sub"" style=""margin-bottom:10px;color:#93c5fd;"">Starting camera...</div>
-      <div style=""display:flex;gap:8px;margin-bottom:14px;"">
-        <button class=""btn btn-blue"" style=""flex:1;"" onclick=""verifyUnlockCam()"">Verify Owner Face</button>
+      <div class=""sub"" style=""margin-bottom:12px;"">Owner Face Recognition (mandatory when camera present) or AppLock Password (separate from Windows PIN).</div>
+      <div id=""uFaceBox"">
+        <video id=""uVideo"" autoplay playsinline muted style=""margin-bottom:10px;""></video>
+        <div style=""display:flex;gap:8px;margin-bottom:10px;"">
+          <button class=""btn btn-blue"" style=""flex:1;"" onclick=""verifyUnlockCam()"">Verify Owner Face</button>
+        </div>
       </div>
+      <div id=""uStatus"" class=""sub"" style=""margin-bottom:10px;color:#93c5fd;"">Detecting camera...</div>
       <div style=""border-top:1px solid #1e293b;padding-top:12px;"">
-        <input id=""uPass"" type=""password"" placeholder=""Or enter AppLock Password / PIN"" onkeydown=""if(event.key==='Enter')submitUnlockPassword()"" />
+        <input id=""uPass"" type=""password"" placeholder=""Enter AppLock Password / PIN"" onkeydown=""if(event.key==='Enter')submitUnlockPassword()"" />
         <button class=""btn btn-slate"" style=""width:100%;"" onclick=""submitUnlockPassword()"">Unlock with Password</button>
       </div>
     </div>
@@ -494,19 +496,22 @@ namespace AppLockWindows
   <div id=""setupView"" style=""display:none;max-width:660px;margin:10px auto;"">
     <div class=""card"">
       <h2 style=""margin-top:0;"">Set Up AppLock for Windows</h2>
-      <div class=""sub"" style=""margin-bottom:14px;"">Protects your Windows apps, files & folders with Owner-Only Face Recognition + AES-256 DPAPI encryption.</div>
+      <div class=""sub"" style=""margin-bottom:12px;"">Protects your Windows apps, files &amp; folders with AES-256 DPAPI encryption + Owner Face Recognition when a camera is connected.</div>
+      <div id=""sCamBanner"" class=""sub"" style=""margin-bottom:12px;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid #334155;"">Checking computer camera facility...</div>
       <label class=""sub"">Owner Name</label>
-      <input id=""sOwner"" placeholder=""Your Name"" />
+      <input id=""sOwner"" placeholder=""Your Name"" oninput=""updateSetupUi()"" />
       <label class=""sub"">AppLock Password / PIN (separate from Windows Sign-In)</label>
-      <input id=""sPwd"" type=""password"" placeholder=""Min 4 characters"" />
+      <input id=""sPwd"" type=""password"" placeholder=""Min 4 characters"" oninput=""updateSetupUi()"" />
       <label class=""sub"">Master Recovery Passphrase</label>
-      <input id=""sRec"" type=""password"" placeholder=""Min 8 characters"" />
-      <div class=""sub"" style=""margin:8px 0;color:#93c5fd;"">Step 2: Capture 3 Owner Face Angles (<span id=""poseCount"">0</span>/3 captured)</div>
-      <video id=""sVideo"" autoplay playsinline muted style=""margin-bottom:10px;""></video>
-      <div id=""sFaceHint"" class=""sub"" style=""margin-bottom:10px;"">Allow camera permission to enroll your face.</div>
+      <input id=""sRec"" type=""password"" placeholder=""Min 8 characters"" oninput=""updateSetupUi()"" />
+      <div id=""sFaceSection"">
+        <div class=""sub"" style=""margin:8px 0;color:#93c5fd;"">Step 2: Capture 3 Owner Face Angles (<span id=""poseCount"">0</span>/3 captured)</div>
+        <video id=""sVideo"" autoplay playsinline muted style=""margin-bottom:10px;""></video>
+        <div id=""sFaceHint"" class=""sub"" style=""margin-bottom:10px;"">Allow camera permission to enroll your face.</div>
+      </div>
       <div style=""display:flex;gap:8px;flex-wrap:wrap;"">
-        <button class=""btn btn-slate"" onclick=""captureSetupSample()"">Capture Face Sample</button>
-        <button id=""btnCompleteSetup"" class=""btn btn-blue"" disabled onclick=""completeSetup()"">Finish Setup & Launch Guard</button>
+        <button id=""btnCapturePose"" class=""btn btn-slate"" onclick=""captureSetupSample()"">Capture Face Sample</button>
+        <button id=""btnCompleteSetup"" class=""btn btn-blue"" disabled onclick=""completeSetup()"">Finish Setup &amp; Launch Guard</button>
       </div>
       <div id=""sErr"" class=""sub"" style=""color:#f87171;margin-top:10px;""></div>
     </div>
@@ -529,6 +534,16 @@ namespace AppLockWindows
       <div class=""card""><div class=""sub"">Locked Files/Folders</div><div id=""mFiles"" class=""metric"">0</div></div>
       <div class=""card""><div class=""sub"">Unlocked Running</div><div id=""mOpen"" class=""metric"" style=""color:#fb923c;"">0</div></div>
       <div class=""card""><div class=""sub"">Theft Photos</div><div id=""mTheft"" class=""metric"" style=""color:#f87171;"">0</div></div>
+    </div>
+
+    <div id=""camRequiredBanner"" class=""card"" style=""display:none;border-color:#d97706;background:rgba(217,119,6,0.14);margin-bottom:14px;"">
+      <div style=""display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;"">
+        <div>
+          <div style=""font-weight:700;color:#fbbf24;"">Camera Detected — Mandatory Face Enrollment Required</div>
+          <div class=""sub"">A camera is available on this computer. Capture 3 face angles to activate mandatory biometric protection.</div>
+        </div>
+        <button class=""btn btn-blue"" onclick=""openReenroll()"">Enroll Owner Face Now</button>
+      </div>
     </div>
 
     <div class=""tabs"">
@@ -573,6 +588,7 @@ namespace AppLockWindows
     <div id=""paneSettings"" style=""display:none;"">
       <div class=""card"" style=""max-width:620px;"">
         <h3 style=""margin-top:0;"">Security &amp; Protection Settings</h3>
+        <div id=""setCamNote"" class=""sub"" style=""margin-bottom:10px;color:#93c5fd;"">Checking camera status...</div>
         <label style=""display:flex;gap:8px;align-items:center;margin-bottom:10px;""><input type=""checkbox"" id=""setFace"" style=""width:auto;margin:0;""/> Enable Owner Face Unlock</label>
         <label style=""display:flex;gap:8px;align-items:center;margin-bottom:10px;""><input type=""checkbox"" id=""setPwd"" style=""width:auto;margin:0;""/> Enable AppLock Password Unlock</label>
         <label style=""display:flex;gap:8px;align-items:center;margin-bottom:10px;""><input type=""checkbox"" id=""setQuit"" style=""width:auto;margin:0;""/> Auto re-lock when closed</label>
@@ -618,7 +634,59 @@ let latest = null;
 let setupPoses = [];
 let activeModalCtx = null;
 let activeStream = null;
+let detectedCamera = null;
 const POSE_LABELS = ['Center', 'Slight Left', 'Slight Right'];
+
+async function detectCameraHardware() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    detectedCamera = false;
+    return false;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    detectedCamera = devices.some(d => d.kind === 'videoinput');
+    return detectedCamera;
+  } catch (e) {
+    detectedCamera = false;
+    return false;
+  }
+}
+
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', async () => {
+    await detectCameraHardware();
+    if (latest && !latest.initialized) updateSetupUi();
+    else if (latest && latest.initialized) refreshState();
+  });
+}
+
+function updateSetupUi() {
+  const banner = document.getElementById('sCamBanner');
+  const faceSection = document.getElementById('sFaceSection');
+  const btnCapture = document.getElementById('btnCapturePose');
+  const btnComplete = document.getElementById('btnCompleteSetup');
+  const pwd = (document.getElementById('sPwd').value || '');
+  const rec = (document.getElementById('sRec').value || '');
+  const credsReady = pwd.length >= 4 && rec.length >= 8;
+
+  if (detectedCamera === false) {
+    banner.style.borderColor = '#d97706';
+    banner.style.color = '#fbbf24';
+    banner.textContent = 'No Camera Detected — Face Recognition is optional on this computer. You can finish setup using AppLock Password / PIN.';
+    faceSection.style.display = 'none';
+    btnCapture.style.display = 'none';
+    btnComplete.textContent = 'Finish Setup (Password Only)';
+    btnComplete.disabled = !credsReady;
+  } else {
+    banner.style.borderColor = '#2563eb';
+    banner.style.color = '#93c5fd';
+    banner.textContent = 'Camera Detected — Enrolling 3 Owner Face Angles is mandatory alongside your Password / PIN.';
+    faceSection.style.display = 'block';
+    btnCapture.style.display = 'inline-block';
+    btnComplete.textContent = 'Finish Setup & Launch Guard';
+    btnComplete.disabled = setupPoses.length < 3 || !credsReady;
+  }
+}
 
 async function api(path, bodyObj) {
   const opts = { headers: { 'X-AppLock-Local': LOCAL_SECRET } };
@@ -645,12 +713,27 @@ function captureFrame(videoEl) {
 
 async function startCam(videoEl, hintEl) {
   stopCam();
+  const hasCam = await detectCameraHardware();
+  if (!hasCam) {
+    if (hintEl) hintEl.textContent = 'No camera detected on this computer — use AppLock Password below.';
+    return false;
+  }
   try {
     activeStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
     videoEl.srcObject = activeStream;
+    detectedCamera = true;
     if (hintEl) hintEl.textContent = 'Camera ready. Look directly at camera.';
+    return true;
   } catch (e) {
-    if (hintEl) hintEl.textContent = 'Camera unavailable (' + e.message + '). Use AppLock Password below.';
+    const errName = e && e.name ? e.name : '';
+    if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      detectedCamera = false;
+      if (hintEl) hintEl.textContent = 'No camera hardware detected — Face Recognition optional (Password mode).';
+      updateSetupUi();
+      return false;
+    }
+    if (hintEl) hintEl.textContent = 'Camera detected — allow camera permission in browser for Face Recognition (' + e.message + ').';
+    return false;
   }
 }
 function stopCam() {
@@ -666,16 +749,22 @@ async function captureSetupSample() {
   setupPoses.push({ poseLabel: label, faceImageBase64: b64 });
   document.getElementById('poseCount').textContent = String(setupPoses.length);
   document.getElementById('sFaceHint').textContent = setupPoses.length >= 3 ? 'All 3 poses captured! Click Finish Setup.' : ('Captured ' + label + '. Next: ' + POSE_LABELS[setupPoses.length]);
-  document.getElementById('btnCompleteSetup').disabled = setupPoses.length < 3;
+  updateSetupUi();
 }
 
 async function completeSetup() {
   try {
+    const hasCam = detectedCamera === true;
+    if (hasCam && setupPoses.length < 3) {
+      document.getElementById('sErr').textContent = 'Camera detected: please capture all 3 owner face angles first.';
+      return;
+    }
     await api('/api/setup', {
       ownerName: document.getElementById('sOwner').value,
       password: document.getElementById('sPwd').value,
       recoveryPassphrase: document.getElementById('sRec').value,
-      samples: setupPoses
+      cameraAvailable: hasCam,
+      samples: hasCam ? setupPoses : []
     });
     stopCam();
     refreshState();
@@ -750,14 +839,29 @@ async function lockAll() { await api('/api/lock-all', {}); refreshState(); }
 async function clearTheft() { if (confirm('Delete theft photos?')) { await api('/api/theft/clear', {}); refreshState(); } }
 async function clearEvents() { if (confirm('Clear activity log?')) { await api('/api/events/clear', {}); refreshState(); } }
 
-function openUnlockModal(kind, id, name) {
+async function openUnlockModal(kind, id, name) {
   activeModalCtx = { mode: 'unlock', kind, id, name };
   document.getElementById('fmTitle').textContent = 'Unlock ' + name;
   document.getElementById('fmPwdWrap').style.display = 'block';
   document.getElementById('fmPwd').value = '';
-  document.getElementById('fmActions').innerHTML = `<button class=""btn btn-blue"" style=""flex:1;"" onclick=""submitModalFace()"">Verify Owner Face</button>`;
+  const hasCam = await detectCameraHardware();
+  const hasFaces = latest && Number(latest.enrolledFaceCount || 0) > 0;
+  const fmVid = document.getElementById('fmVideo');
+  const fmActions = document.getElementById('fmActions');
   document.getElementById('faceModal').style.display = 'flex';
-  startCam(document.getElementById('fmVideo'), document.getElementById('fmHint'));
+  if (hasCam && hasFaces) {
+    fmVid.style.display = 'block';
+    fmActions.innerHTML = `<button class=""btn btn-blue"" style=""flex:1;"" onclick=""submitModalFace()"">Verify Owner Face</button>`;
+    startCam(fmVid, document.getElementById('fmHint'));
+  } else {
+    stopCam();
+    fmVid.style.display = 'none';
+    fmActions.innerHTML = '';
+    document.getElementById('fmHint').textContent = hasCam
+      ? 'Camera detected — unlock with Password/PIN below, then complete mandatory Face Enrollment in Dashboard.'
+      : 'No camera detected on this computer — unlock with AppLock Password / PIN below.';
+    document.getElementById('fmPwd').focus();
+  }
 }
 
 function openReenroll() {
@@ -765,9 +869,11 @@ function openReenroll() {
   activeModalCtx = { mode: 'reenroll' };
   document.getElementById('fmTitle').textContent = 'Re-Enroll Owner Face (0/3)';
   document.getElementById('fmPwdWrap').style.display = 'none';
+  const fmVid = document.getElementById('fmVideo');
+  fmVid.style.display = 'block';
   document.getElementById('fmActions').innerHTML = `<button class=""btn btn-blue"" onclick=""captureReenrollPose()"">Capture Pose</button><button class=""btn btn-slate"" onclick=""closeFaceModal()"">Cancel</button>`;
   document.getElementById('faceModal').style.display = 'flex';
-  startCam(document.getElementById('fmVideo'), document.getElementById('fmHint'));
+  startCam(fmVid, document.getElementById('fmHint'));
 }
 
 async function captureReenrollPose() {
@@ -848,10 +954,24 @@ async function changePwd() {
 }
 
 async function refreshState() {
+  const hasCam = await detectCameraHardware();
   if (IS_UNLOCK_PAGE) {
     document.getElementById('unlockPage').style.display = 'block';
     document.getElementById('unlockTitle').textContent = 'Unlock ' + PAGE_TARGET_NAME;
-    startCam(document.getElementById('uVideo'), document.getElementById('uStatus'));
+    let st = null;
+    try { st = await api('/api/status'); } catch (e) {}
+    const hasFaces = st && Number(st.enrolledFaceCount || 0) > 0;
+    if (hasCam && hasFaces) {
+      document.getElementById('uFaceBox').style.display = 'block';
+      startCam(document.getElementById('uVideo'), document.getElementById('uStatus'));
+    } else {
+      stopCam();
+      document.getElementById('uFaceBox').style.display = 'none';
+      document.getElementById('uStatus').textContent = hasCam
+        ? 'Camera detected — unlock with Password below, then enroll your face in AppLock.'
+        : 'No camera detected — Face Recognition optional (enter Password / PIN below).';
+      document.getElementById('uPass').focus();
+    }
     return;
   }
   const st = await api('/api/status');
@@ -859,12 +979,22 @@ async function refreshState() {
   if (!st.initialized) {
     document.getElementById('setupView').style.display = 'block';
     document.getElementById('dashView').style.display = 'none';
-    document.getElementById('sOwner').value = st.ownerName || '';
-    startCam(document.getElementById('sVideo'), document.getElementById('sFaceHint'));
+    if (!document.getElementById('sOwner').value) {
+      document.getElementById('sOwner').value = st.ownerName || '';
+    }
+    updateSetupUi();
+    if (hasCam && !activeStream) {
+      await startCam(document.getElementById('sVideo'), document.getElementById('sFaceHint'));
+      updateSetupUi();
+    } else if (!hasCam) {
+      stopCam();
+    }
     return;
   }
   document.getElementById('setupView').style.display = 'none';
   document.getElementById('dashView').style.display = 'block';
+  const enrolledCount = Number(st.enrolledFaceCount || 0);
+  document.getElementById('camRequiredBanner').style.display = (hasCam && enrolledCount === 0) ? 'block' : 'none';
   document.getElementById('pcMeta').textContent = st.machineName + ' | Binding ' + st.bindingId + ' | ' + st.theftDirectory;
   document.getElementById('mApps').textContent = st.lockedAppsCount;
   document.getElementById('mFiles').textContent = st.lockedFilesCount;
@@ -891,8 +1021,26 @@ async function refreshState() {
   ).join('') : '<div class=""sub"">No events yet.</div>';
 
   const cfg = st.settings;
-  document.getElementById('setFace').checked = !!cfg.AllowFaceUnlock;
-  document.getElementById('setPwd').checked = !!cfg.AllowPasswordUnlock;
+  const setFace = document.getElementById('setFace');
+  const setPwd = document.getElementById('setPwd');
+  const setCamNote = document.getElementById('setCamNote');
+  if (hasCam) {
+    setFace.checked = true;
+    setFace.disabled = true;
+    setPwd.checked = enrolledCount === 0 ? true : !!cfg.AllowPasswordUnlock;
+    setPwd.disabled = enrolledCount === 0;
+    setCamNote.style.color = enrolledCount === 0 ? '#fbbf24' : '#93c5fd';
+    setCamNote.textContent = enrolledCount === 0
+      ? 'Camera detected: complete mandatory Face Enrollment above (Password remains enabled until enrolled).'
+      : 'Camera detected: Owner Face Unlock is mandatory whenever a camera is connected.';
+  } else {
+    setFace.checked = false;
+    setFace.disabled = true;
+    setPwd.checked = true;
+    setPwd.disabled = true;
+    setCamNote.style.color = '#94a3b8';
+    setCamNote.textContent = 'No camera detected: Face Recognition is optional and Password / PIN unlock stays active.';
+  }
   document.getElementById('setQuit').checked = !!cfg.AutoRelockOnAppQuit;
   document.getElementById('setWinLock').checked = !!cfg.AutoRelockOnScreenLock;
   document.getElementById('setTheft').checked = !!cfg.CaptureTheftPhotos;

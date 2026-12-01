@@ -57,6 +57,9 @@ chmod 755 "$MACOS_DIR/AppLock" "$RESOURCES_DIR/AppLockStub"
 if [[ -f "$DIST_DIR/AppLockMonitor.apk" ]]; then
   cp "$DIST_DIR/AppLockMonitor.apk" "$RESOURCES_DIR/AppLockMonitor.apk"
 fi
+if [[ -f "$DIST_DIR/AppLock-Windows.zip" ]]; then
+  cp "$DIST_DIR/AppLock-Windows.zip" "$RESOURCES_DIR/AppLock-Windows.zip"
+fi
 
 # Generate custom AppLock vector icon (.icns) directly via AppKit + Apple ICNS container
 swift - "$RESOURCES_DIR/AppIcon.icns" << 'SWIFT'

@@ -52,6 +52,11 @@ public final class CameraManager: NSObject, @unchecked Sendable {
         return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
     }
 
+    /// Returns `true` when at least one built-in or external camera device is connected.
+    public static func hasAvailableCamera() -> Bool {
+        availableCameraDevice() != nil
+    }
+
     public func start(onFrame: @escaping (CVPixelBuffer) -> Void) throws {
         guard Self.authorizationStatus() == .authorized else {
             throw AppLockError.cameraPermissionDenied
@@ -136,5 +141,39 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             stateLock.withLock { isProcessingFrame = false }
         }
         handler(pixelBuffer)
+    }
+}
+
+/// Evaluates whether biometric face recognition is mandatory or optional based on computer camera hardware.
+public struct CameraRequirementPolicy: Sendable, Equatable {
+    public let cameraDetected: Bool
+    public let enrolledFaceCount: Int
+    public let isFaceEnrollmentMandatory: Bool
+    public let isFaceEnrollmentRequiredNow: Bool
+    public let isFaceVerificationActive: Bool
+    public let isPasswordUnlockForced: Bool
+    public let shouldUseSilentBackgroundOnly: Bool
+
+    public static func evaluate(
+        cameraDetected: Bool,
+        enrolledFaceCount: Int,
+        allowFaceSetting: Bool = true,
+        silentBackgroundOnlySetting: Bool
+    ) -> CameraRequirementPolicy {
+        let hasProfile = enrolledFaceCount > 0
+        // When a camera is present on the computer, Face Recognition is mandatory.
+        let effectiveAllowFace = cameraDetected ? true : allowFaceSetting
+        let verificationActive = cameraDetected && hasProfile && effectiveAllowFace
+        let passwordForced = !cameraDetected || !hasProfile || !effectiveAllowFace
+        let silentOnly = verificationActive && silentBackgroundOnlySetting
+        return CameraRequirementPolicy(
+            cameraDetected: cameraDetected,
+            enrolledFaceCount: enrolledFaceCount,
+            isFaceEnrollmentMandatory: cameraDetected,
+            isFaceEnrollmentRequiredNow: cameraDetected && !hasProfile,
+            isFaceVerificationActive: verificationActive,
+            isPasswordUnlockForced: passwordForced,
+            shouldUseSilentBackgroundOnly: silentOnly
+        )
     }
 }

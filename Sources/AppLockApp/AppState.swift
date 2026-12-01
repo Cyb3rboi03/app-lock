@@ -46,7 +46,9 @@ public final class AppState: ObservableObject {
     @Published public var isLaunchAtLoginEnabled: Bool = false
     @Published public var hardwareUUIDShort: String = "Checking..."
     @Published public var activeFaceEngineDescription: String = ""
+    @Published public var isCameraAvailable: Bool = CameraManager.hasAvailableCamera()
     @Published public var needsStrictFaceReenrollment: Bool = false
+    @Published public var needsMandatoryFaceEnrollment: Bool = false
     @Published public var mobileServerPort: UInt16 = 0
     @Published public var mobileLANIP: String?
     @Published public var isMobileServerRunning: Bool = false
@@ -68,6 +70,7 @@ public final class AppState: ObservableObject {
     private var lastUnlockTrigger: (appID: UUID, date: Date)?
     private var unlockObserver: NSObjectProtocol?
     private var workspaceSyncObservers: [NSObjectProtocol] = []
+    private var cameraSyncObservers: [NSObjectProtocol] = []
     private var sleepAssertionID: IOPMAssertionID = 0
     private var beaconKeepAliveTask: Task<Void, Never>?
     private var tunnelRetryCount: Int = 0
@@ -122,8 +125,27 @@ public final class AppState: ObservableObject {
         activeFaceEngineDescription = faceEngine.activeEngineDescription
     }
 
+    public var currentCameraPolicy: CameraRequirementPolicy {
+        CameraRequirementPolicy.evaluate(
+            cameraDetected: isCameraAvailable,
+            enrolledFaceCount: manifest?.profile?.sampleCount ?? 0,
+            allowFaceSetting: manifest?.settings.allowFaceUnlock ?? true,
+            silentBackgroundOnlySetting: manifest?.settings.silentBackgroundOnly ?? true
+        )
+    }
+
+    public func refreshCameraAvailability() {
+        let available = CameraManager.hasAvailableCamera()
+        if isCameraAvailable != available {
+            isCameraAvailable = available
+        }
+        let enrolledCount = manifest?.profile?.sampleCount ?? 0
+        needsMandatoryFaceEnrollment = isInitialized && available && enrolledCount == 0
+    }
+
     public func reloadState() {
         isInitialized = vaultManager.isInitialized
+        isCameraAvailable = CameraManager.hasAvailableCamera()
         if isInitialized {
             do {
                 let loaded = try vaultManager.loadManifest()
@@ -137,7 +159,10 @@ public final class AppState: ObservableObject {
                 if let key = sessionMasterKey {
                     auditEvents = (try? vaultManager.loadAuditLog(masterKey: key)) ?? []
                 }
-                if let key = sessionMasterKey ?? (try? vaultManager.unwrapMasterKeyForThisLaptop()),
+                let enrolledCount = loaded.profile?.sampleCount ?? 0
+                needsMandatoryFaceEnrollment = isCameraAvailable && enrolledCount == 0
+                if enrolledCount > 0,
+                   let key = sessionMasterKey ?? (try? vaultManager.unwrapMasterKeyForThisLaptop()),
                    let profile = try? vaultManager.loadEnrolledProfile(masterKey: key) {
                     needsStrictFaceReenrollment = !faceEngine.isCoreMLActive && !profile.hasStrictTextureDescriptors
                 } else {
@@ -150,6 +175,7 @@ public final class AppState: ObservableObject {
             manifest = nil
             auditEvents = []
             needsStrictFaceReenrollment = false
+            needsMandatoryFaceEnrollment = false
             appGuardMonitor.updateGuardedApps([])
         }
         updateMonitorCache()
@@ -254,6 +280,29 @@ public final class AppState: ObservableObject {
             }
         }
         workspaceSyncObservers = [launchSync, termSync, wakeSync]
+
+        let devCenter = NotificationCenter.default
+        let camConn = devCenter.addObserver(
+            forName: AVCaptureDevice.wasConnectedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshCameraAvailability()
+                self?.updateMonitorCache()
+            }
+        }
+        let camDisc = devCenter.addObserver(
+            forName: AVCaptureDevice.wasDisconnectedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshCameraAvailability()
+                self?.updateMonitorCache()
+            }
+        }
+        cameraSyncObservers = [camConn, camDisc]
     }
 
     private func verifyOrRestartCloudflareTunnelAfterWake() async {
@@ -346,28 +395,42 @@ public final class AppState: ObservableObject {
         templates: [EnrolledFaceTemplate],
         settings: VaultSettings
     ) throws {
+        var resolvedSettings = settings
+        if CameraManager.hasAvailableCamera() {
+            resolvedSettings.allowFaceUnlock = true
+        } else if templates.isEmpty {
+            resolvedSettings.allowPasswordUnlock = true
+        }
+        let engineLabel = templates.isEmpty
+            ? "Password / PIN Only (No Camera)"
+            : faceEngine.activeEngineDescription
+
         if vaultManager.isInitialized {
             let key = try resolveOrThrowMasterKey()
             var updated = try vaultManager.updateEnrolledProfile(
                 ownerName: ownerName,
                 templates: templates,
-                engineKind: faceEngine.activeEngineDescription,
+                engineKind: engineLabel,
                 masterKey: key
             )
-            updated = try vaultManager.updateSettings(settings, masterKey: key)
+            updated = try vaultManager.updateSettings(resolvedSettings, masterKey: key)
             manifest = updated
-            statusMessage = "Updated face profile for \(ownerName)"
+            statusMessage = templates.isEmpty
+                ? "Updated Password / PIN mode for \(ownerName)"
+                : "Updated face profile for \(ownerName)"
         } else {
             let created = try vaultManager.initializeVault(
                 ownerName: ownerName,
                 recoveryPassphrase: recoveryPassphrase,
                 templates: templates,
-                settings: settings,
-                engineKind: faceEngine.activeEngineDescription
+                settings: resolvedSettings,
+                engineKind: engineLabel
             )
             sessionMasterKey = try vaultManager.unwrapMasterKeyForThisLaptop()
             manifest = created
-            statusMessage = "AppLock is ready"
+            statusMessage = templates.isEmpty
+                ? "AppLock ready in Password / PIN mode (no camera detected)"
+                : "AppLock is ready"
         }
         isEnrollmentPresented = false
         reloadState()
@@ -450,10 +513,14 @@ public final class AppState: ObservableObject {
     }
 
     /// Runs face recognition silently in the background with ZERO AppLock popup if the owner's face matches;
-    /// when `silentBackgroundOnly` is enabled (default), denies blocked launches silently without showing any popup window.
+    /// when `silentBackgroundOnly` is enabled AND a camera with an enrolled face profile is available, denies blocked launches silently without showing any popup window.
     private func beginSilentBackgroundThenFallback(_ request: UnlockSessionRequest) {
+        refreshCameraAvailability()
         let settings = manifest?.settings ?? VaultSettings()
-        if !settings.silentBackgroundOnly && (!settings.backgroundFaceUnlock || !settings.allowFaceUnlock) {
+        let policy = currentCameraPolicy
+        guard policy.isFaceVerificationActive,
+              policy.shouldUseSilentBackgroundOnly || settings.backgroundFaceUnlock
+        else {
             activeUnlockRequest = request
             return
         }
@@ -463,6 +530,7 @@ public final class AppState: ObservableObject {
         let vault = vaultManager
         let engine = faceEngine
         let threshold = settings.matchThreshold
+        let enforceSilentOnly = policy.shouldUseSilentBackgroundOnly
 
         Task {
             let outcome = await backgroundVerifier.verifySilently(
@@ -487,13 +555,13 @@ public final class AppState: ObservableObject {
                         appName: request.title,
                         reason: .faceMismatch
                     )
-                    if settings.silentBackgroundOnly {
+                    if enforceSilentOnly {
                         self.silentlyDenyBlockedLaunch(for: request)
                     } else {
                         self.activeUnlockRequest = request
                     }
                 case .timedOut(let pixelBuffer):
-                    if settings.silentBackgroundOnly {
+                    if enforceSilentOnly {
                         if let pixelBuffer {
                             self.recordIntruderPhoto(
                                 pixelBuffer: pixelBuffer,
@@ -506,7 +574,7 @@ public final class AppState: ObservableObject {
                         self.activeUnlockRequest = request
                     }
                 case .unavailable:
-                    if settings.silentBackgroundOnly {
+                    if enforceSilentOnly && CameraManager.hasAvailableCamera() {
                         self.silentlyDenyBlockedLaunch(for: request)
                     } else {
                         self.activeUnlockRequest = request
@@ -1080,7 +1148,14 @@ public final class AppState: ObservableObject {
             return RemoteUnlockResult(ok: false, statusCode: 403, message: "Face recognition selfie photo is required to unlock.")
         }
         guard let profile = try? vaultManager.loadEnrolledProfile(masterKey: masterKey) else {
-            return RemoteUnlockResult(ok: false, statusCode: 403, message: "No owner face profile enrolled on Mac.")
+            return RemoteUnlockResult(ok: false, statusCode: 403, message: "No owner face profile enrolled on this computer.")
+        }
+        guard !profile.templates.isEmpty else {
+            return RemoteUnlockResult(
+                ok: false,
+                statusCode: 403,
+                message: "This computer was set up without a camera (Password/PIN mode). Unlock locally or enroll an owner face when a camera is connected."
+            )
         }
 
         let baseThreshold = manifest?.settings.matchThreshold ?? 0.78
