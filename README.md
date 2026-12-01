@@ -1,6 +1,6 @@
-# AppLock for macOS
+# App Lock
 
-Native macOS SwiftUI application that gives your Mac a **mobile-style App Lock** experience alongside optional **AES-256-GCM disk encryption** — lock any app, file, or folder and require **Facial Recognition** or your **App Lock Password / PIN** whenever it is opened.
+Security suite for **macOS**, **Windows 10 / 11**, and **Android** that provides a **mobile-style App Lock** experience alongside optional **AES-256-GCM disk encryption** — lock apps, files, or folders and require **Facial Recognition** or your **App Lock Password / PIN** whenever opened.
 
 ## Protection Modes
 
@@ -35,6 +35,9 @@ bash AndroidMonitorApp/build_apk.sh
 
 # Install APK to a USB-connected Android device
 adb install -r "build/AppLockMonitor.apk"
+
+# Windows 10 / 11 standalone build & install
+# Extract or open AppLock-Windows/ and run Install-AppLock.bat
 ```
 
 ## Run Automated Tests
