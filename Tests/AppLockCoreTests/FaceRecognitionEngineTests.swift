@@ -183,7 +183,7 @@ struct FaceRecognitionEngineTests {
         )
         let ownerResult = engine.match(analysis: ownerLive, against: profile, threshold: 0.85)
         #expect(ownerResult.matched)
-        #expect(ownerResult.engineUsed == "Apple Vision + Inner-Face Texture Fusion")
+        #expect(ownerResult.engineUsed == "Apple Vision (Eyes, Nose, Ears & Mouth Fusion)")
 
         // Stranger who gets lucky on macro geometry and Vision FeaturePrint (~0.81) but has different inner-face texture (~0.50)
         let strangerFP = FaceGeometry.l2Normalize(zip(ownerFP, orthoFP).map { 0.81 * $0 + 0.586 * $1 })

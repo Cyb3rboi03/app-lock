@@ -254,9 +254,9 @@ public final class FaceRecognitionEngine: @unchecked Sendable {
     public var activeEngineDescription: String {
         lock.withLock {
             if let embedder = coreMLEmbedder {
-                return "CoreML (\(embedder.modelName)) + Vision Liveness"
+                return "CoreML (\(embedder.modelName)) + Eyes/Nose/Ears/Mouth Liveness"
             }
-            return "Apple Vision (Aligned FeaturePrint + Landmark Geometry)"
+            return "Apple Vision (Eyes, Nose, Ears & Mouth)"
         }
     }
 
@@ -514,13 +514,25 @@ public final class FaceRecognitionEngine: @unchecked Sendable {
         }
 
         var featurePrintVec: [Float]?
-        if let aligned224 = FaceAlignment.alignedFaceImage(from: ciImage, eyeMetrics: eyeMetrics, outputSize: 224) {
+        if let aligned224 = FaceAlignment.alignedFaceImage(
+            from: ciImage,
+            eyeMetrics: eyeMetrics,
+            landmarks: landmarkPoints,
+            outputSize: 224,
+            normalizeLighting: true,
+            maskNonTargetRegions: true
+        ) {
             featurePrintVec = extractVisionFeaturePrint(from: aligned224)
         }
 
         var textureVec: [Float]?
-        if let innerPixels = FaceAlignment.alignedInnerFaceGrayscalePixels(from: ciImage, eyeMetrics: eyeMetrics, outputSize: 80) {
-            textureVec = FaceGeometry.extractTextureIdentityDescriptor(from: innerPixels, width: 80, height: 80)
+        if let innerPixels = FaceAlignment.alignedInnerFaceGrayscalePixels(
+            from: ciImage,
+            eyeMetrics: eyeMetrics,
+            landmarks: landmarkPoints,
+            outputSize: 96
+        ) {
+            textureVec = FaceGeometry.extractTextureIdentityDescriptor(from: innerPixels, width: 96, height: 96)
         }
 
         var coreMLVec: [Float]?
@@ -529,8 +541,10 @@ public final class FaceRecognitionEngine: @unchecked Sendable {
            let alignedML = FaceAlignment.alignedFaceImage(
                from: ciImage,
                eyeMetrics: eyeMetrics,
+               landmarks: nil,
                outputSize: embedder.expectedInputSize,
-               normalizeLighting: false
+               normalizeLighting: false,
+               maskNonTargetRegions: false
            ) {
             coreMLVec = try? embedder.embed(alignedFaceCGImage: alignedML)
         }
@@ -629,7 +643,7 @@ public final class FaceRecognitionEngine: @unchecked Sendable {
                     usedStrictTexture = true
                     let texSim = FaceGeometry.cosineSimilarity(qTex, tTex)
                     let calibratedTex = max(0.0, min(1.0, (texSim - 0.42) / 0.42))
-                    let fused = 0.45 * calibratedFP + 0.35 * calibratedTex + 0.20 * geoDistScore
+                    let fused = 0.35 * calibratedFP + 0.45 * calibratedTex + 0.20 * geoDistScore
                     let gatesPassed = geoDistScore >= 0.45 && fpSim >= 0.80 && calibratedTex >= 0.35
                     scoredTemplates.append((fused, template.poseLabel, gatesPassed))
                 } else {
@@ -668,7 +682,7 @@ public final class FaceRecognitionEngine: @unchecked Sendable {
         if usedCoreML {
             engineLabel = "CoreML Neural Face Embedding"
         } else if usedStrictTexture {
-            engineLabel = "Apple Vision + Inner-Face Texture Fusion"
+            engineLabel = "Apple Vision (Eyes, Nose, Ears & Mouth Fusion)"
         } else {
             engineLabel = "Apple Vision Strict Identity Fusion"
         }

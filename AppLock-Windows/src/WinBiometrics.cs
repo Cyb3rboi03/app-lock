@@ -41,7 +41,7 @@ namespace AppLockWindows
 
         public FaceMatchResult()
         {
-            EngineUsed = "Windows CS-LBP + HOG Identity Fusion";
+            EngineUsed = "Windows Eyes-Nose-Ears-Mouth Biometric Fusion";
         }
     }
 
@@ -397,6 +397,27 @@ namespace AppLockWindows
             return rawBoxes;
         }
 
+        private static bool IsTargetFacialFeaturePixel(int x, int y, int n)
+        {
+            double nx = (x + 0.5) / n;
+            double ny = (y + 0.5) / n;
+
+            // Left Eye, Right Eye, Nose, Mouth, Left Ear, Right Ear (ignores hair, forehead, chin/neck, clothes, background)
+            return InsideEllipse(nx, ny, 0.30, 0.34, 0.14, 0.09)
+                || InsideEllipse(nx, ny, 0.70, 0.34, 0.14, 0.09)
+                || InsideEllipse(nx, ny, 0.50, 0.50, 0.12, 0.17)
+                || InsideEllipse(nx, ny, 0.50, 0.74, 0.18, 0.10)
+                || InsideEllipse(nx, ny, 0.08, 0.43, 0.08, 0.17)
+                || InsideEllipse(nx, ny, 0.92, 0.43, 0.08, 0.17);
+        }
+
+        private static bool InsideEllipse(double x, double y, double cx, double cy, double rx, double ry)
+        {
+            double dx = (x - cx) / rx;
+            double dy = (y - cy) / ry;
+            return (dx * dx + dy * dy) <= 1.0;
+        }
+
         private static FaceAnalysisResult ExtractFromBox(double[] luma, int imgW, int imgH, FaceBox box)
         {
             if (box.Width < 20 || box.Height < 20)
@@ -404,11 +425,13 @@ namespace AppLockWindows
                 return null;
             }
 
-            // Resample box to canonical 80x80 grayscale patch with contrast normalization
+            // Resample box to canonical 80x80 grayscale patch focusing strictly on Eyes, Nose, Ears, and Mouth
             const int N = 80;
             double[] rawPatch = new double[N * N];
+            bool[] featureMask = new bool[N * N];
             double sum = 0.0;
             double sumSq = 0.0;
+            int maskedCount = 0;
             double gradSum = 0.0;
 
             for (int py = 0; py < N; py++)
@@ -431,13 +454,20 @@ namespace AppLockWindows
                     double v11 = luma[y1 * imgW + x1];
                     double val = (v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy) + (v01 * (1.0 - wx) + v11 * wx) * wy;
 
-                    rawPatch[py * N + px] = val;
-                    sum += val;
-                    sumSq += val * val;
+                    int idx = py * N + px;
+                    rawPatch[idx] = val;
+                    bool active = IsTargetFacialFeaturePixel(px, py, N);
+                    featureMask[idx] = active;
+                    if (active)
+                    {
+                        sum += val;
+                        sumSq += val * val;
+                        maskedCount++;
+                    }
                 }
             }
 
-            double count = N * N;
+            double count = Math.Max(1, maskedCount);
             double mean = sum / count;
             double variance = Math.Max(0.0, (sumSq / count) - (mean * mean));
             double stdDev = Math.Sqrt(variance);
@@ -449,18 +479,28 @@ namespace AppLockWindows
             double[] norm = new double[N * N];
             for (int i = 0; i < N * N; i++)
             {
-                norm[i] = Math.Max(-3.0, Math.Min(3.0, (rawPatch[i] - mean) / stdDev));
+                if (featureMask[i])
+                {
+                    norm[i] = Math.Max(-3.0, Math.Min(3.0, (rawPatch[i] - mean) / stdDev));
+                }
+                else
+                {
+                    norm[i] = 0.0;
+                }
             }
 
+            int activeGradCount = 0;
             for (int y = 1; y < N - 1; y++)
             {
                 for (int x = 1; x < N - 1; x++)
                 {
                     int p = y * N + x;
+                    if (!featureMask[p]) continue;
                     gradSum += Math.Abs(norm[p + 1] - norm[p - 1]) + Math.Abs(norm[p + N] - norm[p - N]);
+                    activeGradCount++;
                 }
             }
-            double avgGrad = gradSum / ((N - 2) * (N - 2));
+            double avgGrad = gradSum / Math.Max(1, activeGradCount);
             if (avgGrad < 0.16)
             {
                 return null;
@@ -468,7 +508,7 @@ namespace AppLockWindows
 
             double quality = Math.Min(1.0, (avgGrad * 0.9) * (Math.Min(stdDev, 45.0) / 45.0) * (box.Confidence + 0.35));
 
-            // 1. Texture descriptor: 4x4 grid x 16 CS-LBP (256-dim) + 16x16 mean-zero shading (256-dim) = 512-dim
+            // 1. Texture descriptor: 4x4 grid x 16 CS-LBP strictly over active Eyes/Nose/Ears/Mouth pixels (256-dim) + 16x16 masked shading (256-dim)
             var texVec = new List<double>(512);
             const int GridCount = 4;
             int cellSize = N / GridCount;
@@ -486,6 +526,7 @@ namespace AppLockWindows
                     {
                         for (int x = xStart; x < xEnd; x++)
                         {
+                            if (!featureMask[y * N + x]) continue;
                             int code = 0;
                             if (norm[y * N + (x + 2)] - norm[y * N + (x - 2)] > 0.03) code |= 1;
                             if (norm[(y - 2) * N + (x + 2)] - norm[(y + 2) * N + (x - 2)] > 0.03) code |= 2;
@@ -519,7 +560,7 @@ namespace AppLockWindows
             }
             texVec.AddRange(L2Normalize(patch16));
 
-            // 2. Appearance HOG descriptor: 4x4 grid x 8 orientation bins (128-dim)
+            // 2. Appearance HOG descriptor: 4x4 grid x 8 orientation bins strictly over active Eyes/Nose/Ears/Mouth pixels (128-dim)
             var hogVec = new List<double>(128);
             for (int gy = 0; gy < 4; gy++)
             {
@@ -535,6 +576,7 @@ namespace AppLockWindows
                     {
                         for (int x = xStart; x < xEnd; x++)
                         {
+                            if (!featureMask[y * N + x]) continue;
                             double gxVal = norm[y * N + (x + 1)] - norm[y * N + (x - 1)];
                             double gyVal = norm[(y + 1) * N + x] - norm[(y - 1) * N + x];
                             double mag = Math.Sqrt(gxVal * gxVal + gyVal * gyVal);
@@ -548,34 +590,47 @@ namespace AppLockWindows
                 }
             }
 
-            // 3. Geometric & structural profile ratios (16-dim)
+            // 3. Geometric & structural profile ratios measured exclusively within Eyes, Nose, Ears, and Mouth bands (16-dim)
             double[] geo = new double[16];
             geo[0] = Clamp01((double)box.Height / Math.Max(1, box.Width) / 2.2);
-            for (int rowBand = 0; rowBand < 8; rowBand++)
+            // Bands centered on: Eyes (y=20..34), Nose (y=29..54), Mouth (y=51..67), Ears (y=20..49)
+            int[,] yBands = new int[,] { { 20, 27 }, { 27, 34 }, { 32, 42 }, { 42, 52 }, { 52, 60 }, { 60, 67 }, { 24, 38 }, { 38, 52 } };
+            for (int b = 0; b < 8; b++)
             {
-                double bandMean = 0.0;
-                int y0 = rowBand * 10;
-                for (int y = y0; y < y0 + 10; y++)
+                double bandSum = 0.0;
+                int bandCnt = 0;
+                for (int y = yBands[b, 0]; y < yBands[b, 1]; y++)
                 {
-                    for (int x = 12; x < N - 12; x++)
+                    for (int x = 0; x < N; x++)
                     {
-                        bandMean += norm[y * N + x];
+                        int p = y * N + x;
+                        if (featureMask[p])
+                        {
+                            bandSum += norm[p];
+                            bandCnt++;
+                        }
                     }
                 }
-                geo[1 + rowBand] = bandMean / (10.0 * (N - 24));
+                geo[1 + b] = bandCnt > 0 ? (bandSum / bandCnt) : 0.0;
             }
-            for (int colBand = 0; colBand < 7; colBand++)
+            int[,] xBands = new int[,] { { 0, 12 }, { 12, 24 }, { 24, 34 }, { 34, 46 }, { 46, 56 }, { 56, 68 }, { 68, 80 } };
+            for (int c = 0; c < 7; c++)
             {
-                double bandMean = 0.0;
-                int x0 = 5 + colBand * 10;
-                for (int y = 12; y < N - 12; y++)
+                double colSum = 0.0;
+                int colCnt = 0;
+                for (int y = 20; y < 68; y++)
                 {
-                    for (int x = x0; x < x0 + 10; x++)
+                    for (int x = xBands[c, 0]; x < xBands[c, 1]; x++)
                     {
-                        bandMean += norm[y * N + x];
+                        int p = y * N + x;
+                        if (featureMask[p])
+                        {
+                            colSum += norm[p];
+                            colCnt++;
+                        }
                     }
                 }
-                geo[9 + colBand] = bandMean / (10.0 * (N - 24));
+                geo[9 + c] = colCnt > 0 ? (colSum / colCnt) : 0.0;
             }
 
             var result = new FaceAnalysisResult();

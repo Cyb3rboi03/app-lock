@@ -136,7 +136,8 @@ public enum FaceGeometry {
         )
     }
 
-    /// Builds an L2-normalized invariant facial geometry vector from 2D landmarks.
+    /// Builds an L2-normalized invariant facial geometry vector focused exclusively on Eyes, Nose, Ears, and Mouth.
+    /// Eyebrows, forehead, hair, and lower chin are intentionally excluded.
     public static func extractGeometricDescriptor(from landmarks: FaceLandmarkPoints) -> [Float]? {
         guard let metrics = computeEyeMetrics(from: landmarks) else { return nil }
 
@@ -146,11 +147,10 @@ public enum FaceGeometry {
 
         let leftEyeC = canonicalize(landmarks.leftEye)
         let rightEyeC = canonicalize(landmarks.rightEye)
-        let leftBrowC = canonicalize(landmarks.leftEyebrow)
-        let rightBrowC = canonicalize(landmarks.rightEyebrow)
         let noseC = canonicalize(landmarks.nose)
         let noseCrestC = canonicalize(landmarks.noseCrest)
         let outerLipsC = canonicalize(landmarks.outerLips)
+        let innerLipsC = canonicalize(landmarks.innerLips)
         let contourC = canonicalize(landmarks.faceContour)
 
         func span(_ pts: [CGPoint]) -> (width: CGFloat, height: CGFloat, center: CGPoint) {
@@ -166,45 +166,61 @@ public enum FaceGeometry {
 
         let lEyeSpan = span(leftEyeC)
         let rEyeSpan = span(rightEyeC)
-        let lBrowSpan = span(leftBrowC)
-        let rBrowSpan = span(rightBrowC)
         let noseSpan = span(noseC)
         let crestSpan = span(noseCrestC)
         let mouthSpan = span(outerLipsC)
-        let jawSpan = span(contourC)
+        let innerMouthSpan = span(innerLipsC)
 
-        // Chin is typically the lowest canonical Y along faceContour
-        let chinPoint = contourC.min(by: { $0.y < $1.y }) ?? CGPoint(x: 0, y: -1.6)
         let noseTip = noseC.min(by: { $0.y < $1.y }) ?? noseSpan.center
-        let browMidY = (lBrowSpan.center.y + rBrowSpan.center.y) * 0.5
+
+        // Lateral preauricular left/right ear landmarks (upper ear-level endpoints on face contour only; excludes chin/jaw tip)
+        let upperContour = contourC.filter { $0.y >= min(-0.65, noseTip.y * 1.15) }
+        let leftEarAnchor = upperContour.filter { $0.x < -0.55 }.min(by: { $0.x < $1.x })
+            ?? contourC.first
+            ?? CGPoint(x: -1.0, y: -0.15)
+        let rightEarAnchor = upperContour.filter { $0.x > 0.55 }.max(by: { $0.x < $1.x })
+            ?? contourC.last
+            ?? CGPoint(x: 1.0, y: -0.15)
+
+        let earTotalSpan = max(0.2, rightEarAnchor.x - leftEarAnchor.x)
+        let leftEyeToEarX = abs(-0.5 - leftEarAnchor.x)
+        let rightEyeToEarX = abs(rightEarAnchor.x - 0.5)
+        let leftEarToNoseDist = hypot(noseTip.x - leftEarAnchor.x, noseTip.y - leftEarAnchor.y)
+        let rightEarToNoseDist = hypot(noseTip.x - rightEarAnchor.x, noseTip.y - rightEarAnchor.y)
+        let leftEyeToMouthDist = hypot(-0.5 - mouthSpan.center.x, 0.0 - mouthSpan.center.y)
+        let rightEyeToMouthDist = hypot(0.5 - mouthSpan.center.x, 0.0 - mouthSpan.center.y)
 
         let rawFeatures: [Float] = [
+            // Eyes (6)
             Float(lEyeSpan.width),
+            Float(lEyeSpan.height),
             Float(rEyeSpan.width),
-            Float(lBrowSpan.center.y),
-            Float(rBrowSpan.center.y),
-            Float(lBrowSpan.width),
-            Float(rBrowSpan.width),
-            Float(abs(lBrowSpan.center.x - rBrowSpan.center.x)),
+            Float(rEyeSpan.height),
+            Float(metrics.leftEAR),
+            Float(metrics.rightEAR),
+            // Nose (6)
             Float(noseSpan.width),
             Float(noseSpan.height),
             Float(noseTip.x),
             Float(noseTip.y),
             Float(crestSpan.height),
+            Float(crestSpan.height / max(noseSpan.width, 0.1)),
+            // Ears (7)
+            Float(leftEyeToEarX),
+            Float(rightEyeToEarX),
+            Float(earTotalSpan),
+            Float(leftEarAnchor.y),
+            Float(rightEarAnchor.y),
+            Float(leftEarToNoseDist),
+            Float(rightEarToNoseDist),
+            // Mouth + Inter-Feature Ratios (7)
             Float(mouthSpan.width),
             Float(mouthSpan.height),
-            Float(mouthSpan.center.x),
             Float(mouthSpan.center.y),
+            Float(innerMouthSpan.width),
             Float(abs(noseTip.y - mouthSpan.center.y)),
-            Float(abs(mouthSpan.center.y - chinPoint.y)),
-            Float(abs(browMidY - chinPoint.y)),
-            Float(jawSpan.width),
-            Float(jawSpan.height),
-            Float(chinPoint.y),
-            Float(jawSpan.width / max(abs(browMidY - chinPoint.y), 0.1)),
-            Float(mouthSpan.width / max(jawSpan.width, 0.1)),
-            Float(noseSpan.width / max(mouthSpan.width, 0.1)),
-            Float(abs(lEyeSpan.width - rEyeSpan.width))
+            Float((leftEyeToMouthDist + rightEyeToMouthDist) * 0.5),
+            Float(noseSpan.width / max(mouthSpan.width, 0.1))
         ]
 
         return l2Normalize(rawFeatures)
@@ -273,7 +289,6 @@ public enum FaceGeometry {
 
                 for y in yStart..<yEnd {
                     for x in xStart..<xEnd {
-                        let cIdx = y * width + x
                         let r = 2
                         // 4 opposite neighbor pairs at radius 2 around center (E-W, NE-SW, N-S, NW-SE)
                         let p0 = grayPixels[y * width + (x + r)] - grayPixels[y * width + (x - r)]
@@ -281,19 +296,20 @@ public enum FaceGeometry {
                         let p2 = grayPixels[(y - r) * width + x] - grayPixels[(y + r) * width + x]
                         let p3 = grayPixels[(y - r) * width + (x - r)] - grayPixels[(y + r) * width + (x + r)]
 
-                        // Threshold around small noise floor so flat patches don't flip randomly
+                        // Threshold around small noise floor so masked/flat 0.5 areas emit zero signal
                         let eps: Float = 0.012
+                        let weight = abs(p0) + abs(p1) + abs(p2) + abs(p3)
+                        guard weight >= 0.025 else { continue }
                         var code = 0
                         if p0 > eps { code |= 1 }
                         if p1 > eps { code |= 2 }
                         if p2 > eps { code |= 4 }
                         if p3 > eps { code |= 8 }
-                        let weight = abs(p0) + abs(p1) + abs(p2) + abs(p3)
-                        lbpHist[baseBin + code] += max(0.05, min(1.0, weight * 4.0))
+                        lbpHist[baseBin + code] += min(1.0, weight * 4.0)
                     }
                 }
 
-                // Per-cell L2 normalize so edge sharpness across cheeks/brows stays balanced
+                // Per-cell L2 normalize only if non-empty (leaves fully masked cells at exact 0)
                 let slice = Array(lbpHist[baseBin..<(baseBin + 16)])
                 let normCell = l2Normalize(slice)
                 for b in 0..<16 {

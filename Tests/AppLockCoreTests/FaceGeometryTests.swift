@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import Testing
 @testable import AppLockCore
@@ -73,6 +74,70 @@ struct FaceGeometryTests {
         let other = try #require(FaceGeometry.extractGeometricDescriptor(from: makeSyntheticFace(jawWidthFactor: 1.55)))
         let similarity = FaceGeometry.cosineSimilarity(owner, other)
         #expect(similarity < 0.985)
+    }
+
+    @Test("Geometry descriptor ignores eyebrows and chin changes while focusing on eyes, nose, ears, and mouth")
+    func geometryFocusesOnlyOnEyesNoseEarsMouth() throws {
+        let baseline = makeSyntheticFace()
+        let baseVec = try #require(FaceGeometry.extractGeometricDescriptor(from: baseline))
+
+        // Drastically shift eyebrows and lower chin point -> descriptor must stay identical
+        let alteredHairBrowsChin = FaceLandmarkPoints(
+            leftEye: baseline.leftEye,
+            rightEye: baseline.rightEye,
+            leftEyebrow: [CGPoint(x: -95, y: 120), CGPoint(x: -10, y: 140)],
+            rightEyebrow: [CGPoint(x: 10, y: 140), CGPoint(x: 95, y: 120)],
+            nose: baseline.nose,
+            noseCrest: baseline.noseCrest,
+            outerLips: baseline.outerLips,
+            innerLips: baseline.innerLips,
+            faceContour: [
+                baseline.faceContour[0],
+                CGPoint(x: -75, y: -180),
+                CGPoint(x: 0, y: -260),
+                CGPoint(x: 75, y: -180),
+                baseline.faceContour[4]
+            ]
+        )
+        let unalteredVec = try #require(FaceGeometry.extractGeometricDescriptor(from: alteredHairBrowsChin))
+        #expect(FaceGeometry.cosineSimilarity(baseVec, unalteredVec) > 0.9999)
+
+        // Mask non-target pixels in FaceAlignment and verify forehead/corners stay neutral gray (0.5)
+        let size = 128
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // Paint loud checkerboard pattern across entire image (simulating hair/shirt/wall clutter)
+        ctx.setFillColor(red: 0.95, green: 0.1, blue: 0.1, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let testCG = try #require(ctx.makeImage())
+        let metrics = try #require(FaceGeometry.computeEyeMetrics(from: FaceLandmarkPoints(
+            leftEye: [CGPoint(x: 44, y: 74), CGPoint(x: 50, y: 74)],
+            rightEye: [CGPoint(x: 78, y: 74), CGPoint(x: 84, y: 74)],
+            leftEyebrow: [],
+            rightEyebrow: [],
+            nose: [CGPoint(x: 64, y: 54)],
+            noseCrest: [],
+            outerLips: [CGPoint(x: 64, y: 36)],
+            innerLips: [],
+            faceContour: []
+        )))
+        let maskedPixels = try #require(FaceAlignment.alignedInnerFaceGrayscalePixels(
+            from: CIImage(cgImage: testCG),
+            eyeMetrics: metrics,
+            landmarks: nil,
+            outputSize: 96
+        ))
+        // Top-center forehead/hair pixel (y=5 in top-down buffer) must be masked to neutral 0.5 gray
+        let topForeheadVal = maskedPixels[5 * 96 + 48]
+        #expect(abs(topForeheadVal - 0.5) < 0.03)
     }
 
     @Test("Liveness tracker rejects static photos and accepts blink or 3D head turn")
