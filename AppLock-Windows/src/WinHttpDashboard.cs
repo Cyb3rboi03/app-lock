@@ -15,7 +15,9 @@ namespace AppLockWindows
         Dictionary<string, object> ToggleAppLock(Dictionary<string, object> payload);
         Dictionary<string, object> UnlockAppWithFaceOrPassword(Dictionary<string, object> payload);
         Dictionary<string, object> BrowseAndAddApp();
+        Dictionary<string, object> AddAppByPath(Dictionary<string, object> payload);
         Dictionary<string, object> PickAndLockFileOrFolder(bool isDirectory, bool keepShortcut);
+        Dictionary<string, object> LockFilesByPaths(Dictionary<string, object> payload);
         Dictionary<string, object> UnlockFile(string fileId, Dictionary<string, object> payload);
         Dictionary<string, object> RelockFile(string fileId);
         Dictionary<string, object> RestoreFilePermanently(string fileId);
@@ -209,11 +211,21 @@ namespace AppLockWindows
                         WriteJson(ns, 200, delegateObj.BrowseAndAddApp());
                         return;
                     }
+                    if (method == "POST" && path == "/api/apps/add-path")
+                    {
+                        WriteJson(ns, 200, delegateObj.AddAppByPath(jsonPayload));
+                        return;
+                    }
                     if (method == "POST" && path == "/api/files/pick")
                     {
                         bool isDir = jsonPayload.ContainsKey("isDirectory") && Convert.ToBoolean(jsonPayload["isDirectory"]);
                         bool shortcut = !jsonPayload.ContainsKey("keepShortcut") || Convert.ToBoolean(jsonPayload["keepShortcut"]);
                         WriteJson(ns, 200, delegateObj.PickAndLockFileOrFolder(isDir, shortcut));
+                        return;
+                    }
+                    if (method == "POST" && path == "/api/files/add-paths")
+                    {
+                        WriteJson(ns, 200, delegateObj.LockFilesByPaths(jsonPayload));
                         return;
                     }
                     if (method == "POST" && path.StartsWith("/api/files/unlock/"))
@@ -555,17 +567,30 @@ namespace AppLockWindows
     </div>
 
     <div id=""paneApps"">
-      <div style=""display:flex;gap:8px;margin-bottom:12px;"">
-        <input id=""appSearch"" style=""margin:0;"" placeholder=""Search installed or running Windows apps..."" oninput=""renderApps()"" />
-        <button class=""btn btn-blue"" style=""white-space:nowrap;"" onclick=""browseApp()"">Browse .exe</button>
+      <div style=""display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;"">
+        <button class=""btn btn-blue"" style=""white-space:nowrap;"" onclick=""browseApp()"">+ Add Apps from PC...</button>
+        <input id=""appSearch"" style=""margin:0;flex:1;min-width:200px;"" placeholder=""Search installed, running, or custom PC apps..."" oninput=""renderApps()"" />
+      </div>
+      <div style=""display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;"">
+        <input id=""customAppPath"" style=""margin:0;flex:1;min-width:220px;"" placeholder=""Or paste full .exe / .lnk shortcut path from your PC..."" onkeydown=""if(event.key==='Enter')addAppByPath()"" />
+        <button class=""btn btn-slate"" style=""white-space:nowrap;"" onclick=""addAppByPath()"">+ Add &amp; Lock Path</button>
       </div>
       <div id=""appsGrid"" class=""grid-cards""></div>
     </div>
 
     <div id=""paneFiles"" style=""display:none;"">
+      <div style=""display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;align-items:center;"">
+        <button class=""btn btn-blue"" onclick=""pickFile(false)"">+ Add Files...</button>
+        <button class=""btn btn-blue"" onclick=""pickFile(true)"">+ Add Folder...</button>
+        <input id=""fileSearch"" style=""margin:0;flex:1;min-width:180px;"" placeholder=""Filter locked files &amp; folders..."" oninput=""renderFiles()"" />
+        <select id=""fileMode"" style=""width:auto;margin:0;min-width:210px;"">
+          <option value=""1"">AES-256 + .applock Shortcut</option>
+          <option value=""0"">AES-256 Hide in Vault</option>
+        </select>
+      </div>
       <div style=""display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;"">
-        <button class=""btn btn-blue"" onclick=""pickFile(false)"">Lock a File...</button>
-        <button class=""btn btn-blue"" onclick=""pickFile(true)"">Lock a Folder...</button>
+        <input id=""customFilePath"" style=""margin:0;flex:1;min-width:220px;"" placeholder=""Or paste any file / folder path(s) separated by ; ..."" onkeydown=""if(event.key==='Enter')addFilesByPath()"" />
+        <button class=""btn btn-slate"" style=""white-space:nowrap;"" onclick=""addFilesByPath()"">+ Add &amp; Lock Path</button>
       </div>
       <div id=""filesGrid"" class=""grid-cards""></div>
     </div>
@@ -781,12 +806,17 @@ function setTab(t) {
 }
 
 let renderedApps = [];
+let renderedFiles = [];
 function renderApps() {
   if (!latest) return;
   const q = (document.getElementById('appSearch').value || '').toLowerCase();
-  renderedApps = latest.apps.filter(a => (a.displayName || '').toLowerCase().includes(q));
+  renderedApps = latest.apps.filter(a =>
+    (a.displayName || '').toLowerCase().includes(q) ||
+    (a.executablePath || '').toLowerCase().includes(q)
+  );
   document.getElementById('appsGrid').innerHTML = renderedApps.map((a, idx) => {
     const locked = a.state === 'locked';
+    const customTag = a.isCustom ? ' <span class=""badge"" style=""background:rgba(37,99,235,.22);color:#93c5fd;"">Custom</span>' : '';
     const badge = a.isProtected ? (locked ? '<span class=""badge b-lock"">Locked</span>' : '<span class=""badge b-open"">Unlocked</span>') : '<span class=""sub"">Not Locked</span>';
     let btn = '';
     if (!a.isProtected) {
@@ -796,8 +826,25 @@ function renderApps() {
     } else {
       btn = `<button class=""btn btn-red"" onclick=""toggleAppAt(${idx}, true)"">Re-Lock</button>`;
     }
-    return `<div class=""row""><div><div style=""font-weight:600;"">${escHtml(a.displayName)}</div><div class=""sub"">${escHtml(a.processName)}</div>${badge}</div><div style=""display:flex;gap:6px;"">${btn}</div></div>`;
+    return `<div class=""row""><div><div style=""font-weight:600;"">${escHtml(a.displayName)}${customTag}</div><div class=""sub"">${escHtml(a.executablePath || a.processName)}</div>${badge}</div><div style=""display:flex;gap:6px;"">${btn}</div></div>`;
   }).join('');
+}
+
+function renderFiles() {
+  if (!latest) return;
+  const q = (document.getElementById('fileSearch').value || '').toLowerCase();
+  renderedFiles = (latest.files || []).filter(f =>
+    (f.displayName || '').toLowerCase().includes(q) ||
+    (f.originalPath || '').toLowerCase().includes(q)
+  );
+  document.getElementById('filesGrid').innerHTML = renderedFiles.length ? renderedFiles.map((f, idx) => {
+    const locked = f.state === 'locked';
+    const badge = locked ? '<span class=""badge b-lock"">AES-256 Locked</span>' : '<span class=""badge b-open"">Unlocked</span>';
+    const btns = locked
+      ? `<button class=""btn btn-blue"" onclick=""unlockFileAt(${idx})"">Unlock</button> <button class=""btn btn-slate"" onclick=""restoreFileAt(${idx})"">Restore</button>`
+      : `<button class=""btn btn-red"" onclick=""lockFileAt(${idx})"">Re-Lock</button>`;
+    return `<div class=""row""><div><div style=""font-weight:600;"">${f.isDirectory ? '[Folder] ' : '[File] '}${escHtml(f.displayName)}</div><div class=""sub"">${escHtml(f.originalPath)}</div>${badge}</div><div style=""display:flex;gap:6px;"">${btns}</div></div>`;
+  }).join('') : '<div class=""sub"">No files or folders encrypted yet.</div>';
 }
 
 function escHtml(s) {
@@ -810,17 +857,17 @@ function unlockAppAt(idx) {
 }
 
 function unlockFileAt(idx) {
-  const f = latest && latest.files ? latest.files[idx] : null;
+  const f = renderedFiles[idx];
   if (f) openUnlockModal('file', f.id, f.displayName);
 }
 
 function lockFileAt(idx) {
-  const f = latest && latest.files ? latest.files[idx] : null;
+  const f = renderedFiles[idx];
   if (f) lockFile(f.id);
 }
 
 function restoreFileAt(idx) {
-  const f = latest && latest.files ? latest.files[idx] : null;
+  const f = renderedFiles[idx];
   if (f) restoreFile(f.id);
 }
 
@@ -831,8 +878,30 @@ async function toggleAppAt(idx, shouldLock) {
   refreshState();
 }
 
-async function browseApp() { await api('/api/apps/browse', {}); refreshState(); }
-async function pickFile(isDir) { await api('/api/files/pick', { isDirectory: isDir, keepShortcut: true }); refreshState(); }
+async function browseApp() {
+  try { await api('/api/apps/browse', {}); refreshState(); }
+  catch (e) { alert(e.message); }
+}
+async function addAppByPath() {
+  const inp = document.getElementById('customAppPath');
+  const p = (inp.value || '').trim();
+  if (!p) return;
+  try { await api('/api/apps/add-path', { path: p }); inp.value = ''; refreshState(); }
+  catch (e) { alert(e.message); }
+}
+async function pickFile(isDir) {
+  const keepShortcut = (document.getElementById('fileMode').value || '1') === '1';
+  try { await api('/api/files/pick', { isDirectory: isDir, keepShortcut: keepShortcut }); refreshState(); }
+  catch (e) { alert(e.message); }
+}
+async function addFilesByPath() {
+  const inp = document.getElementById('customFilePath');
+  const p = (inp.value || '').trim();
+  if (!p) return;
+  const keepShortcut = (document.getElementById('fileMode').value || '1') === '1';
+  try { await api('/api/files/add-paths', { path: p, keepShortcut: keepShortcut }); inp.value = ''; refreshState(); }
+  catch (e) { alert(e.message); }
+}
 async function lockFile(id) { await api('/api/files/lock/' + id, {}); refreshState(); }
 async function restoreFile(id) { if (confirm('Decrypt and remove protection?')) { await api('/api/files/restore/' + id, {}); refreshState(); } }
 async function lockAll() { await api('/api/lock-all', {}); refreshState(); }
@@ -1001,15 +1070,7 @@ async function refreshState() {
   document.getElementById('mOpen').textContent = st.unlockedCount;
   document.getElementById('mTheft').textContent = st.theftPhotos.length;
   renderApps();
-
-  document.getElementById('filesGrid').innerHTML = st.files.length ? st.files.map((f, idx) => {
-    const locked = f.state === 'locked';
-    const badge = locked ? '<span class=""badge b-lock"">AES-256 Locked</span>' : '<span class=""badge b-open"">Unlocked</span>';
-    const btns = locked
-      ? `<button class=""btn btn-blue"" onclick=""unlockFileAt(${idx})"">Unlock</button> <button class=""btn btn-slate"" onclick=""restoreFileAt(${idx})"">Restore</button>`
-      : `<button class=""btn btn-red"" onclick=""lockFileAt(${idx})"">Re-Lock</button>`;
-    return `<div class=""row""><div><div style=""font-weight:600;"">${f.isDirectory ? '[Folder] ' : '[File] '}${escHtml(f.displayName)}</div><div class=""sub"">${escHtml(f.originalPath)}</div>${badge}</div><div style=""display:flex;gap:6px;"">${btns}</div></div>`;
-  }).join('') : '<div class=""sub"">No files or folders encrypted yet.</div>';
+  renderFiles();
 
   document.getElementById('theftDirLabel').textContent = 'Folder: ' + st.theftDirectory;
   document.getElementById('theftGrid').innerHTML = st.theftPhotos.length ? st.theftPhotos.map(p =>

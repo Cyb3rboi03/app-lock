@@ -184,8 +184,9 @@ public final class AppState: ObservableObject {
     }
 
     public func refreshDiscoveredApps() {
+        let customPaths = (manifest?.settings.customAppPaths ?? []) + (manifest?.apps.map(\.originalPath) ?? [])
         Task.detached(priority: .userInitiated) {
-            let apps = AppDiscovery.discoverApplications()
+            let apps = AppDiscovery.discoverApplications(additionalAppPaths: customPaths)
             await MainActor.run {
                 self.discoveredApps = apps
                 self.updateMonitorCache()
@@ -469,6 +470,88 @@ public final class AppState: ObservableObject {
                         self.busyTitle = nil
                         self.errorMessage = error.localizedDescription
                     }
+                }
+            }
+        }
+    }
+
+    public func addAndLockCustomApps(urls: [URL], mode: LockMode) {
+        guard isInitialized else {
+            isEnrollmentPresented = true
+            return
+        }
+        let appURLs = urls.map(\.standardizedFileURL).filter { $0.pathExtension.lowercased() == "app" }
+        guard !appURLs.isEmpty else {
+            errorMessage = "Select one or more .app application bundles to add."
+            return
+        }
+
+        let inspected = appURLs.compactMap { AppDiscovery.inspectApp(at: $0) }
+        let eligible = inspected.filter { !$0.isSelfApp }
+        guard !eligible.isEmpty else {
+            errorMessage = inspected.isEmpty
+                ? "Selected application could not be read."
+                : "AppLock cannot lock itself."
+            return
+        }
+
+        requireAuthenticatedSession { [weak self] masterKey in
+            guard let self else { return }
+            self.busyTitle = "Adding & locking \(eligible.count) app(s)..."
+            self.busyProgress = 0.15
+
+            Task.detached(priority: .userInitiated) {
+                var addedCount = 0
+                var lastError: Error?
+                do {
+                    var latestManifest = try self.vaultManager.loadManifest()
+                    var customSet = Set(latestManifest.settings.customAppPaths)
+                    var settingsChanged = false
+                    for app in eligible where !customSet.contains(app.path) {
+                        customSet.insert(app.path)
+                        latestManifest.settings.customAppPaths.append(app.path)
+                        settingsChanged = true
+                    }
+                    if settingsChanged {
+                        try self.vaultManager.saveManifest(latestManifest)
+                    }
+
+                    for (idx, app) in eligible.enumerated() {
+                        let alreadyLocked = (try? self.vaultManager.loadManifest())?.apps.contains(where: {
+                            $0.originalPath == app.path || $0.bundleIdentifier == app.bundleIdentifier
+                        }) ?? false
+                        if alreadyLocked { continue }
+
+                        let effectiveMode: LockMode = (mode != .instantGuard && app.isSystemProtected) ? .instantGuard : mode
+                        do {
+                            _ = try self.vaultManager.lockApp(app, mode: effectiveMode, masterKey: masterKey) { frac, msg in
+                                Task { @MainActor in
+                                    self.busyProgress = (Double(idx) + frac) / Double(eligible.count)
+                                    self.busyTitle = msg
+                                }
+                            }
+                            addedCount += 1
+                        } catch {
+                            lastError = error
+                        }
+                    }
+                } catch {
+                    lastError = error
+                }
+
+                let finalAdded = addedCount
+                let finalError = lastError
+                await MainActor.run {
+                    self.busyProgress = nil
+                    self.busyTitle = nil
+                    if let finalError {
+                        self.errorMessage = finalError.localizedDescription
+                    } else if finalAdded == 0 {
+                        self.statusMessage = "Selected app(s) added to Lock Apps list"
+                    } else {
+                        self.statusMessage = "Added & locked \(finalAdded) app(s)"
+                    }
+                    self.reloadState()
                 }
             }
         }

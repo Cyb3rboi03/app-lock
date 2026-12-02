@@ -30,9 +30,11 @@ public struct DashboardView: View {
 
     @State private var selectedTab: SidebarTab = .applications
     @State private var searchText = ""
+    @State private var fileSearchText = ""
     @State private var selectedLockMode: LockMode = .instantGuard
     @State private var selectedFileLockMode: FileLockMode = .shortcutStub
     @State private var isDropTargeted = false
+    @State private var isAppsDropTargeted = false
     @State private var qrMode: Int = 0
     @State private var isReenrolling = false
     @State private var newPassword = ""
@@ -196,14 +198,23 @@ public struct DashboardView: View {
         let lockedByPath = Dictionary(
             uniqueKeysWithValues: (appState.manifest?.apps ?? []).map { ($0.originalPath, $0) }
         )
+        let homeAppsPrefix = FileManager.default.homeDirectoryForCurrentUser.path + "/Applications/"
         let filtered = appState.discoveredApps.filter { app in
             if searchText.isEmpty { return true }
             return app.name.localizedCaseInsensitiveContains(searchText)
                 || app.bundleIdentifier.localizedCaseInsensitiveContains(searchText)
+                || app.path.localizedCaseInsensitiveContains(searchText)
         }
 
         return VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    pickAppsFromMac()
+                } label: {
+                    Label("Add Apps...", systemImage: "plus.app.fill")
+                }
+                .buttonStyle(.borderedProminent)
+
                 TextField("Search apps on your Mac...", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                 Picker("Protection Mode", selection: $selectedLockMode) {
@@ -211,13 +222,16 @@ public struct DashboardView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
-                .frame(width: 280)
+                .frame(width: 260)
             }
             .padding(12)
             Divider()
 
             List(filtered) { app in
                 let existingRecord = lockedByPath[app.path]
+                let isCustomLocation = !app.path.hasPrefix("/Applications/")
+                    && !app.path.hasPrefix("/System/Applications/")
+                    && !app.path.hasPrefix(homeAppsPrefix)
 
                 HStack(spacing: 12) {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
@@ -231,6 +245,14 @@ public struct DashboardView: View {
                             Text("v\(app.version)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if isCustomLocation {
+                                Text("Custom")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.blue.opacity(0.16)))
+                                    .foregroundStyle(.blue)
+                            }
                             if let record = existingRecord {
                                 Text(record.lockMode.shortLabel)
                                     .font(.caption2.weight(.semibold))
@@ -271,6 +293,17 @@ public struct DashboardView: View {
                 }
                 .padding(.vertical, 4)
             }
+            .overlay {
+                if isAppsDropTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
+                        .background(Color.accentColor.opacity(0.08))
+                        .padding(10)
+                }
+            }
+            .onDrop(of: [UTType.fileURL], isTargeted: $isAppsDropTargeted) { providers in
+                handleDroppedProviders(providers)
+            }
         }
         .onAppear {
             selectedLockMode = appState.manifest?.settings.defaultLockMode ?? .instantGuard
@@ -278,34 +311,61 @@ public struct DashboardView: View {
         .navigationTitle("Lock Apps")
     }
 
+    private func pickAppsFromMac() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle, .application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.message = "Select any apps (.app) from anywhere on your Mac to add and lock"
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            appState.addAndLockCustomApps(urls: panel.urls, mode: selectedLockMode)
+        }
+    }
+
     // MARK: - Files & Folders Tab
 
     private var filesTabView: some View {
         let items = appState.manifest?.files ?? []
+        let filteredItems = items.filter { item in
+            if fileSearchText.isEmpty { return true }
+            return item.displayName.localizedCaseInsensitiveContains(fileSearchText)
+                || item.originalPath.localizedCaseInsensitiveContains(fileSearchText)
+        }
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    pickFilesOrFolders(canChooseFiles: true, canChooseDirectories: true)
+                } label: {
+                    Label("Add Files / Folders...", systemImage: "plus.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+
                 Button {
                     pickFilesOrFolders(canChooseFiles: true, canChooseDirectories: false)
                 } label: {
-                    Label("Lock File...", systemImage: "doc.badge.plus")
+                    Label("Add File...", systemImage: "doc.badge.plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
 
                 Button {
                     pickFilesOrFolders(canChooseFiles: false, canChooseDirectories: true)
                 } label: {
-                    Label("Lock Folder...", systemImage: "folder.badge.plus")
+                    Label("Add Folder...", systemImage: "folder.badge.plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
 
-                Spacer()
+                TextField("Filter files & folders...", text: $fileSearchText)
+                    .textFieldStyle(.roundedBorder)
 
                 Picker("Mode", selection: $selectedFileLockMode) {
                     ForEach(FileLockMode.allCases, id: \.self) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
-                .frame(width: 280)
+                .frame(width: 240)
             }
             .padding(12)
             Divider()
@@ -313,13 +373,18 @@ public struct DashboardView: View {
             ZStack {
                 if items.isEmpty {
                     ContentUnavailableView {
-                        Label("Encrypt Files & Folders with Face Recognition", systemImage: "folder.badge.gearshape")
+                        Label("Add Any Files or Folders to Encrypt & Lock", systemImage: "folder.badge.gearshape")
                     } description: {
-                        Text("Drag and drop any files or folders here, or click Lock File / Lock Folder above. Encrypted items can only be opened on this Mac with Face Recognition or your Password.")
+                        Text("Drag and drop any files or folders here, or click Add Files / Folders above. Encrypted items can only be opened on this Mac with Face Recognition or your Password.")
+                    } actions: {
+                        Button("Add Files or Folders...") {
+                            pickFilesOrFolders(canChooseFiles: true, canChooseDirectories: true)
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                 } else {
                     List {
-                        ForEach(items) { item in
+                        ForEach(filteredItems) { item in
                             let isUnlocked = item.state == .unlockedRunning
                             HStack(spacing: 14) {
                                 Image(systemName: item.isDirectory ? "folder.fill" : "doc.fill")
@@ -391,11 +456,28 @@ public struct DashboardView: View {
         panel.canChooseFiles = canChooseFiles
         panel.canChooseDirectories = canChooseDirectories
         panel.allowsMultipleSelection = true
-        panel.message = canChooseDirectories
-            ? "Select folders to encrypt with AES-256-GCM"
-            : "Select files to encrypt with AES-256-GCM"
+        panel.treatsFilePackagesAsDirectories = false
+        if canChooseFiles && canChooseDirectories {
+            panel.message = "Select any files or folders to encrypt with AES-256-GCM"
+        } else {
+            panel.message = canChooseDirectories
+                ? "Select folders to encrypt with AES-256-GCM"
+                : "Select files to encrypt with AES-256-GCM"
+        }
         if panel.runModal() == .OK, !panel.urls.isEmpty {
-            appState.lockFilesOrFolders(urls: panel.urls, mode: selectedFileLockMode)
+            routePickedURLs(panel.urls)
+        }
+    }
+
+    private func routePickedURLs(_ urls: [URL]) {
+        let standardized = urls.map(\.standardizedFileURL)
+        let apps = standardized.filter { $0.pathExtension.lowercased() == "app" }
+        let filesAndFolders = standardized.filter { $0.pathExtension.lowercased() != "app" }
+        if !apps.isEmpty {
+            appState.addAndLockCustomApps(urls: apps, mode: selectedLockMode)
+        }
+        if !filesAndFolders.isEmpty {
+            appState.lockFilesOrFolders(urls: filesAndFolders, mode: selectedFileLockMode)
         }
     }
 
@@ -419,7 +501,7 @@ public struct DashboardView: View {
 
         group.notify(queue: .main) {
             if !urls.isEmpty {
-                appState.lockFilesOrFolders(urls: urls, mode: selectedFileLockMode)
+                routePickedURLs(urls)
             }
         }
         return !providers.isEmpty
@@ -434,55 +516,81 @@ public struct DashboardView: View {
                 ContentUnavailableView {
                     Label("No Locked Apps Yet", systemImage: "lock.open")
                 } description: {
-                    Text("Go to \"Lock Apps\" to lock any app on your Mac with Face Recognition and Password.")
+                    Text("Go to \"Lock Apps\" or click Add Apps below to lock any app from your Mac with Face Recognition and Password.")
                 } actions: {
-                    Button("Choose Apps to Lock") {
-                        selectedTab = .applications
+                    HStack(spacing: 10) {
+                        Button("Choose Apps to Lock") {
+                            selectedTab = .applications
+                        }
+                        .buttonStyle(.bordered)
+                        Button {
+                            pickAppsFromMac()
+                        } label: {
+                            Label("Add Apps from Mac...", systemImage: "plus.app.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             } else {
-                List {
-                    ForEach(lockedApps) { record in
-                        HStack(spacing: 14) {
-                            vaultAppIcon(for: record)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Text(record.displayName)
-                                        .font(.headline)
-                                    statusBadge(for: record)
-                                }
-                                Text(record.originalPath)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 10) {
-                                    Text(record.lockMode.title)
-                                    if record.encryptedSizeBytes > 0 {
-                                        Text("•")
-                                        Text("Vault \(ByteCountFormatter.string(fromByteCount: record.encryptedSizeBytes, countStyle: .file))")
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("\(lockedApps.count) app(s) protected")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            pickAppsFromMac()
+                        } label: {
+                            Label("Add More Apps...", systemImage: "plus.app.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    Divider()
+
+                    List {
+                        ForEach(lockedApps) { record in
+                            HStack(spacing: 14) {
+                                vaultAppIcon(for: record)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 8) {
+                                        Text(record.displayName)
+                                            .font(.headline)
+                                        statusBadge(for: record)
                                     }
+                                    Text(record.originalPath)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 10) {
+                                        Text(record.lockMode.title)
+                                        if record.encryptedSizeBytes > 0 {
+                                            Text("•")
+                                            Text("Vault \(ByteCountFormatter.string(fromByteCount: record.encryptedSizeBytes, countStyle: .file))")
+                                        }
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                                 }
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if record.state == .unlockedRunning {
-                                Button("Lock Now") {
-                                    appState.relockRunningApp(appID: record.id)
+                                Spacer()
+                                if record.state == .unlockedRunning {
+                                    Button("Lock Now") {
+                                        appState.relockRunningApp(appID: record.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                } else {
+                                    Button("Unlock & Open") {
+                                        appState.requestUnlockAndLaunch(appID: record.id)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                }
+                                Button("Remove Lock") {
+                                    appState.requestPermanentRestore(appID: record.id)
                                 }
                                 .buttonStyle(.bordered)
-                            } else {
-                                Button("Unlock & Open") {
-                                    appState.requestUnlockAndLaunch(appID: record.id)
-                                }
-                                .buttonStyle(.borderedProminent)
                             }
-                            Button("Remove Lock") {
-                                appState.requestPermanentRestore(appID: record.id)
-                            }
-                            .buttonStyle(.bordered)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 4)
                     }
                 }
             }

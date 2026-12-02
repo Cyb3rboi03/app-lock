@@ -33,5 +33,30 @@ struct AppDiscoveryTests {
         #expect(discovered.first?.name == "MyUtility")
         #expect(discovered.first?.isSystemProtected == false)
         #expect(discovered.first?.needsAdminPrivileges == false)
+
+        // Custom-added app outside default directories is discovered via additionalAppPaths and deduplicated
+        let customDir = tempDir.appendingPathComponent("DesktopDownloads", isDirectory: true)
+        let extraApp = customDir.appendingPathComponent("ExtraTool.app")
+        let extraContents = extraApp.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: extraContents, withIntermediateDirectories: true)
+        let extraPlist: [String: Any] = [
+            "CFBundleName": "ExtraTool",
+            "CFBundleIdentifier": "com.user.extratool",
+            "CFBundleShortVersionString": "1.2"
+        ]
+        let extraData = try PropertyListSerialization.data(fromPropertyList: extraPlist, format: .xml, options: 0)
+        try extraData.write(to: extraContents.appendingPathComponent("Info.plist"))
+
+        let withCustom = AppDiscovery.discoverApplications(
+            in: [tempDir],
+            additionalAppPaths: [extraApp.path, extraApp.path, customApp.path, "/nonexistent/Fake.app"]
+        )
+        #expect(withCustom.count == 2)
+        #expect(withCustom.contains(where: { $0.bundleIdentifier == "com.user.extratool" && $0.path == extraApp.standardizedFileURL.path }))
+
+        // Legacy VaultSettings JSON without customAppPaths decodes with empty array cleanly
+        let legacyJSON = Data(#"{"unlockPolicy":"faceOrLaptopFallback","defaultLockMode":"instantGuard"}"#.utf8)
+        let decodedSettings = try JSONDecoder().decode(VaultSettings.self, from: legacyJSON)
+        #expect(decodedSettings.customAppPaths.isEmpty)
     }
 }

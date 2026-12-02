@@ -494,7 +494,27 @@ namespace AppLockWindows
                     row["processName"] = d.ProcessName;
                     row["state"] = "unprotected";
                     row["isProtected"] = false;
+                    row["isCustom"] = false;
                     appRows.Add(row);
+                }
+
+                if (m.CustomApps != null)
+                {
+                    for (int i = 0; i < m.CustomApps.Count; i++)
+                    {
+                        DiscoveredWindowsApp c = m.CustomApps[i];
+                        if (seenProc.Contains(c.ProcessName ?? "")) continue;
+                        seenProc.Add(c.ProcessName ?? "");
+                        var row = new Dictionary<string, object>();
+                        row["id"] = "";
+                        row["displayName"] = c.DisplayName;
+                        row["executablePath"] = c.ExecutablePath;
+                        row["processName"] = c.ProcessName;
+                        row["state"] = "unprotected";
+                        row["isProtected"] = false;
+                        row["isCustom"] = true;
+                        appRows.Add(row);
+                    }
                 }
 
                 int lockedFiles = 0;
@@ -660,71 +680,283 @@ namespace AppLockWindows
 
         public Dictionary<string, object> BrowseAndAddApp()
         {
-            string picked = null;
+            string[] pickedFiles = null;
             uiDispatcher.Invoke((MethodInvoker)delegate
             {
                 using (var dlg = new OpenFileDialog())
                 {
-                    dlg.Title = "Select Windows Application (.exe) to Lock";
-                    dlg.Filter = "Windows Applications (*.exe)|*.exe";
-                    if (dlg.ShowDialog() == DialogResult.OK)
+                    dlg.Title = "Select Apps from PC (.exe, Shortcuts, or Launchers)";
+                    dlg.Filter = "Windows Apps & Shortcuts (*.exe;*.lnk;*.bat;*.cmd)|*.exe;*.lnk;*.bat;*.cmd|All Files (*.*)|*.*";
+                    dlg.Multiselect = true;
+                    dlg.DereferenceLinks = true;
+                    if (dlg.ShowDialog() == DialogResult.OK && dlg.FileNames != null && dlg.FileNames.Length > 0)
                     {
-                        picked = dlg.FileName;
+                        pickedFiles = dlg.FileNames;
                     }
                 }
             });
-            if (string.IsNullOrEmpty(picked)) return new Dictionary<string, object> { { "ok", true }, { "cancelled", true } };
-
-            string procName = Path.GetFileNameWithoutExtension(picked);
-            if (WinAppGuard.IsProtectedSystemApp(procName))
+            if (pickedFiles == null || pickedFiles.Length == 0)
             {
-                return new Dictionary<string, object> { { "ok", false }, { "error", "System executable cannot be locked." } };
+                return new Dictionary<string, object> { { "ok", true }, { "cancelled", true } };
+            }
+            return AddAndLockAppsFromPaths(pickedFiles);
+        }
+
+        public Dictionary<string, object> AddAppByPath(Dictionary<string, object> payload)
+        {
+            string rawPath = payload.ContainsKey("path") ? Convert.ToString(payload["path"]) : "";
+            string cleaned = string.IsNullOrEmpty(rawPath) ? "" : rawPath.Trim().Trim('"');
+            if (string.IsNullOrEmpty(cleaned) || !File.Exists(cleaned))
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", "Application file not found: " + rawPath } };
+            }
+            return AddAndLockAppsFromPaths(new string[] { cleaned });
+        }
+
+        private Dictionary<string, object> AddAndLockAppsFromPaths(string[] rawPaths)
+        {
+            int added = 0;
+            string lastError = null;
+            string selfExe = Path.GetFullPath(Application.ExecutablePath);
+
+            for (int i = 0; i < rawPaths.Length; i++)
+            {
+                string resolved = ResolveAppPath(rawPaths[i]);
+                if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved))
+                {
+                    lastError = "Selected file does not exist: " + rawPaths[i];
+                    continue;
+                }
+                if (string.Equals(Path.GetFullPath(resolved), selfExe, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastError = "AppLock cannot lock itself.";
+                    continue;
+                }
+
+                string procName = Path.GetFileNameWithoutExtension(resolved);
+                if (WinAppGuard.IsProtectedSystemApp(procName) ||
+                    string.Equals(procName, "AppLockWindows", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastError = "System executable cannot be locked: " + procName;
+                    continue;
+                }
+
+                RememberCustomApp(procName, resolved, procName);
+                var appObj = new Dictionary<string, object>
+                {
+                    { "id", "" },
+                    { "displayName", procName },
+                    { "executablePath", resolved },
+                    { "processName", procName }
+                };
+                Dictionary<string, object> res = ToggleAppLock(new Dictionary<string, object> { { "app", appObj }, { "lock", true } });
+                if (res.ContainsKey("ok") && Convert.ToBoolean(res["ok"]))
+                {
+                    added++;
+                }
+                else if (res.ContainsKey("error"))
+                {
+                    lastError = Convert.ToString(res["error"]);
+                }
             }
 
-            var appObj = new Dictionary<string, object>
+            if (added == 0 && !string.IsNullOrEmpty(lastError))
             {
-                { "id", "" },
-                { "displayName", procName },
-                { "executablePath", picked },
-                { "processName", procName }
-            };
-            return ToggleAppLock(new Dictionary<string, object> { { "app", appObj }, { "lock", true } });
+                return new Dictionary<string, object> { { "ok", false }, { "error", lastError } };
+            }
+            return new Dictionary<string, object> { { "ok", true }, { "addedCount", added } };
+        }
+
+        private void RememberCustomApp(string displayName, string exePath, string processName)
+        {
+            lock (stateLock)
+            {
+                VaultManifest m = vault.LoadManifest();
+                if (m == null) return;
+                if (m.CustomApps == null) m.CustomApps = new List<DiscoveredWindowsApp>();
+                for (int i = 0; i < m.CustomApps.Count; i++)
+                {
+                    if (string.Equals(m.CustomApps[i].ProcessName, processName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        m.CustomApps[i].ExecutablePath = exePath;
+                        vault.SaveManifest(m);
+                        return;
+                    }
+                }
+                var custom = new DiscoveredWindowsApp();
+                custom.DisplayName = displayName;
+                custom.ExecutablePath = exePath;
+                custom.ProcessName = processName;
+                custom.Source = "Custom";
+                m.CustomApps.Add(custom);
+                vault.SaveManifest(m);
+            }
+        }
+
+        private static string ResolveAppPath(string rawPath)
+        {
+            if (string.IsNullOrEmpty(rawPath)) return "";
+            string cleaned = rawPath.Trim().Trim('"');
+            if (!File.Exists(cleaned)) return cleaned;
+            if (string.Equals(Path.GetExtension(cleaned), ".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    if (shellType != null)
+                    {
+                        object shell = Activator.CreateInstance(shellType);
+                        object shortcut = shellType.InvokeMember(
+                            "CreateShortcut",
+                            System.Reflection.BindingFlags.InvokeMethod,
+                            null,
+                            shell,
+                            new object[] { cleaned }
+                        );
+                        if (shortcut != null)
+                        {
+                            object target = shortcut.GetType().InvokeMember(
+                                "TargetPath",
+                                System.Reflection.BindingFlags.GetProperty,
+                                null,
+                                shortcut,
+                                null
+                            );
+                            string resolved = target != null ? Convert.ToString(target) : "";
+                            if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+                            {
+                                return resolved;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return cleaned;
         }
 
         public Dictionary<string, object> PickAndLockFileOrFolder(bool isDirectory, bool keepShortcut)
         {
-            string picked = null;
+            string[] pickedItems = null;
             uiDispatcher.Invoke((MethodInvoker)delegate
             {
                 if (isDirectory)
                 {
                     using (var fbd = new FolderBrowserDialog())
                     {
-                        fbd.Description = "Select Folder to Encrypt & Lock";
-                        if (fbd.ShowDialog() == DialogResult.OK) picked = fbd.SelectedPath;
+                        fbd.Description = "Select Any Folder from Your PC to Encrypt & Lock";
+                        if (fbd.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(fbd.SelectedPath))
+                        {
+                            pickedItems = new string[] { fbd.SelectedPath };
+                        }
                     }
                 }
                 else
                 {
                     using (var ofd = new OpenFileDialog())
                     {
-                        ofd.Title = "Select File to Encrypt & Lock";
-                        if (ofd.ShowDialog() == DialogResult.OK) picked = ofd.FileName;
+                        ofd.Title = "Select Any Files from Your PC to Encrypt & Lock";
+                        ofd.Filter = "All Files (*.*)|*.*";
+                        ofd.Multiselect = true;
+                        if (ofd.ShowDialog() == DialogResult.OK && ofd.FileNames != null && ofd.FileNames.Length > 0)
+                        {
+                            pickedItems = ofd.FileNames;
+                        }
                     }
                 }
             });
-            if (string.IsNullOrEmpty(picked)) return new Dictionary<string, object> { { "ok", true }, { "cancelled", true } };
+            if (pickedItems == null || pickedItems.Length == 0)
+            {
+                return new Dictionary<string, object> { { "ok", true }, { "cancelled", true } };
+            }
+            return LockFilesOrFoldersByPathsInternal(pickedItems, keepShortcut);
+        }
+
+        public Dictionary<string, object> LockFilesByPaths(Dictionary<string, object> payload)
+        {
+            bool keepShortcut = !payload.ContainsKey("keepShortcut") || Convert.ToBoolean(payload["keepShortcut"]);
+            string raw = payload.ContainsKey("path") ? Convert.ToString(payload["path"]) : "";
+            if (string.IsNullOrEmpty(raw))
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", "Enter a file or folder path to lock." } };
+            }
+            string[] parts = raw.Split(new char[] { '\r', '\n', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            var cleaned = new List<string>();
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = parts[i].Trim().Trim('"');
+                if (!string.IsNullOrEmpty(p)) cleaned.Add(p);
+            }
+            return LockFilesOrFoldersByPathsInternal(cleaned.ToArray(), keepShortcut);
+        }
+
+        private Dictionary<string, object> LockFilesOrFoldersByPathsInternal(string[] paths, bool keepShortcut)
+        {
+            if (paths == null || paths.Length == 0)
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", "No valid file or folder selected." } };
+            }
+
+            int lockedCount = 0;
+            string lastError = null;
 
             lock (stateLock)
             {
                 byte[] key = vault.UnwrapMasterKeyForThisPC();
                 VaultManifest m = vault.LoadManifest();
-                ProtectedFileEntry entry = vault.ProtectFileOrFolder(picked, keepShortcut, key);
-                m.Files.Add(entry);
+                string winDir = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.Windows)).TrimEnd('\\');
+                string userRoot = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)).TrimEnd('\\');
+                string vaultRoot = Path.GetFullPath(vault.BaseDirectory).TrimEnd('\\');
+
+                for (int i = 0; i < paths.Length; i++)
+                {
+                    string candidate = paths[i].Trim().Trim('"');
+                    if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                    {
+                        lastError = "File or folder not found: " + candidate;
+                        continue;
+                    }
+                    string full = Path.GetFullPath(candidate).TrimEnd('\\');
+                    if (full.Length <= 2 ||
+                        string.Equals(full, winDir, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(full, userRoot, StringComparison.OrdinalIgnoreCase) ||
+                        full.StartsWith(vaultRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lastError = "Protected system or AppLock folder cannot be encrypted: " + candidate;
+                        continue;
+                    }
+
+                    bool duplicate = false;
+                    for (int j = 0; j < m.Files.Count; j++)
+                    {
+                        if (string.Equals(m.Files[j].OriginalPath, full, StringComparison.OrdinalIgnoreCase))
+                        {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (duplicate) continue;
+
+                    try
+                    {
+                        ProtectedFileEntry entry = vault.ProtectFileOrFolder(candidate, keepShortcut, key);
+                        m.Files.Add(entry);
+                        vault.AppendAudit("lock", entry.DisplayName, "Encrypted and locked " + entry.DisplayName, "", key);
+                        lockedCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex.Message;
+                    }
+                }
                 vault.SaveManifest(m);
-                vault.AppendAudit("lock", entry.DisplayName, "Encrypted and locked " + entry.DisplayName, "", key);
-                return new Dictionary<string, object> { { "ok", true }, { "id", entry.Id } };
             }
+
+            if (lockedCount == 0 && !string.IsNullOrEmpty(lastError))
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", lastError } };
+            }
+            return new Dictionary<string, object> { { "ok", true }, { "lockedCount", lockedCount } };
         }
 
         public Dictionary<string, object> UnlockAppWithFaceOrPassword(Dictionary<string, object> payload)

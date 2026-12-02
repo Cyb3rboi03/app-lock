@@ -231,6 +231,7 @@ public struct VaultSettings: Codable, Sendable {
     public var mobileMonitorPort: UInt16
     public var mobileAccessToken: String
     public var coreMLModelPath: String?
+    public var customAppPaths: [String]
 
     public init(
         unlockPolicy: UnlockPolicy = .faceOrLaptopFallback,
@@ -252,7 +253,8 @@ public struct VaultSettings: Codable, Sendable {
         cloudflareNamedTunnelURL: String? = nil,
         mobileMonitorPort: UInt16 = 8745,
         mobileAccessToken: String = VaultSettings.generateToken(),
-        coreMLModelPath: String? = nil
+        coreMLModelPath: String? = nil,
+        customAppPaths: [String] = []
     ) {
         self.unlockPolicy = unlockPolicy
         self.defaultLockMode = defaultLockMode
@@ -274,6 +276,7 @@ public struct VaultSettings: Codable, Sendable {
         self.mobileMonitorPort = mobileMonitorPort
         self.mobileAccessToken = mobileAccessToken
         self.coreMLModelPath = coreMLModelPath
+        self.customAppPaths = customAppPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -298,6 +301,7 @@ public struct VaultSettings: Codable, Sendable {
         self.mobileMonitorPort = try c.decodeIfPresent(UInt16.self, forKey: .mobileMonitorPort) ?? 8745
         self.mobileAccessToken = try c.decodeIfPresent(String.self, forKey: .mobileAccessToken) ?? VaultSettings.generateToken()
         self.coreMLModelPath = try c.decodeIfPresent(String.self, forKey: .coreMLModelPath)
+        self.customAppPaths = try c.decodeIfPresent([String].self, forKey: .customAppPaths) ?? []
     }
 
     public static func generateToken() -> String {

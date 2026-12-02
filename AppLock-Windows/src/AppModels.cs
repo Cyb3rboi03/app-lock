@@ -167,6 +167,7 @@ namespace AppLockWindows
         public VaultSettings Settings { get; set; }
         public List<ProtectedAppEntry> Apps { get; set; }
         public List<ProtectedFileEntry> Files { get; set; }
+        public List<DiscoveredWindowsApp> CustomApps { get; set; }
 
         public VaultManifest()
         {
@@ -182,6 +183,7 @@ namespace AppLockWindows
             Settings = new VaultSettings();
             Apps = new List<ProtectedAppEntry>();
             Files = new List<ProtectedFileEntry>();
+            CustomApps = new List<DiscoveredWindowsApp>();
         }
     }
 }

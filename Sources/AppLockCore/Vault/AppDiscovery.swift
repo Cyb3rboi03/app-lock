@@ -8,11 +8,17 @@ public enum AppDiscovery {
         let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
         return [
             URL(fileURLWithPath: "/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/Applications/Utilities", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true),
             userApps
         ]
     }
 
-    public static func discoverApplications(in directories: [URL] = defaultSearchDirectories()) -> [DiscoveredApp] {
+    public static func discoverApplications(
+        in directories: [URL] = defaultSearchDirectories(),
+        additionalAppPaths: [String] = []
+    ) -> [DiscoveredApp] {
         var seenPaths = Set<String>()
         var results: [DiscoveredApp] = []
 
@@ -33,6 +39,20 @@ public enum AppDiscovery {
                 if let app = inspectApp(at: item) {
                     results.append(app)
                 }
+            }
+        }
+
+        for rawPath in additionalAppPaths {
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let url = URL(fileURLWithPath: trimmed).standardizedFileURL
+            guard url.pathExtension.lowercased() == "app" else { continue }
+            let normalizedPath = url.path
+            guard !seenPaths.contains(normalizedPath) else { continue }
+            seenPaths.insert(normalizedPath)
+
+            if let app = inspectApp(at: url) {
+                results.append(app)
             }
         }
 
