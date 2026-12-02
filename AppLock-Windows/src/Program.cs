@@ -453,6 +453,7 @@ namespace AppLockWindows
                     snap["lockedFilesCount"] = 0;
                     snap["unlockedCount"] = 0;
                     snap["apps"] = new List<object>();
+                    snap["availableApps"] = new List<object>();
                     snap["files"] = new List<object>();
                     snap["theftPhotos"] = new List<string>();
                     snap["events"] = new List<object>();
@@ -463,6 +464,7 @@ namespace AppLockWindows
 
                 RefreshDiscoveredCache();
                 var appRows = new List<Dictionary<string, object>>();
+                var availableRows = new List<Dictionary<string, object>>();
                 var seenProc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 int lockedApps = 0, unlockedCount = 0;
 
@@ -479,6 +481,7 @@ namespace AppLockWindows
                     row["processName"] = a.ProcessName;
                     row["state"] = a.State;
                     row["isProtected"] = true;
+                    row["isCustom"] = false;
                     appRows.Add(row);
                 }
 
@@ -495,7 +498,7 @@ namespace AppLockWindows
                     row["state"] = "unprotected";
                     row["isProtected"] = false;
                     row["isCustom"] = false;
-                    appRows.Add(row);
+                    availableRows.Add(row);
                 }
 
                 if (m.CustomApps != null)
@@ -513,7 +516,7 @@ namespace AppLockWindows
                         row["state"] = "unprotected";
                         row["isProtected"] = false;
                         row["isCustom"] = true;
-                        appRows.Add(row);
+                        availableRows.Add(row);
                     }
                 }
 
@@ -551,6 +554,7 @@ namespace AppLockWindows
                 snap["lockedFilesCount"] = lockedFiles;
                 snap["unlockedCount"] = unlockedCount;
                 snap["apps"] = appRows;
+                snap["availableApps"] = availableRows;
                 snap["files"] = m.Files;
                 snap["theftPhotos"] = theftFiles;
                 snap["events"] = events;
@@ -676,6 +680,38 @@ namespace AppLockWindows
                 guard.UpdateApps(m.Apps);
                 return new Dictionary<string, object> { { "ok", true } };
             }
+        }
+
+        public Dictionary<string, object> LockAppsBatch(Dictionary<string, object> payload)
+        {
+            var rawList = payload.ContainsKey("apps") ? (payload["apps"] as System.Collections.ArrayList) : null;
+            if (rawList == null || rawList.Count == 0)
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", "Select at least one app to lock." } };
+            }
+
+            int added = 0;
+            string lastError = null;
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                var item = rawList[i] as Dictionary<string, object>;
+                if (item == null) continue;
+                Dictionary<string, object> res = ToggleAppLock(new Dictionary<string, object> { { "app", item }, { "lock", true } });
+                if (res.ContainsKey("ok") && Convert.ToBoolean(res["ok"]))
+                {
+                    added++;
+                }
+                else if (res.ContainsKey("error"))
+                {
+                    lastError = Convert.ToString(res["error"]);
+                }
+            }
+
+            if (added == 0 && !string.IsNullOrEmpty(lastError))
+            {
+                return new Dictionary<string, object> { { "ok", false }, { "error", lastError } };
+            }
+            return new Dictionary<string, object> { { "ok", true }, { "addedCount", added } };
         }
 
         public Dictionary<string, object> BrowseAndAddApp()

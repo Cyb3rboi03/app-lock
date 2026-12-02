@@ -440,39 +440,7 @@ public final class AppState: ObservableObject {
     // MARK: - Locking & Unlocking Apps
 
     public func lockApplication(_ app: DiscoveredApp, mode: LockMode) {
-        guard isInitialized else {
-            isEnrollmentPresented = true
-            return
-        }
-        let effectiveMode: LockMode = (mode != .instantGuard && app.isSystemProtected) ? .instantGuard : mode
-        requireAuthenticatedSession { [weak self] masterKey in
-            guard let self else { return }
-            self.busyTitle = effectiveMode == .instantGuard ? "Locking \(app.name)..." : "Encrypting \(app.name)..."
-            self.busyProgress = 0.2
-
-            Task.detached(priority: .userInitiated) {
-                do {
-                    let record = try self.vaultManager.lockApp(app, mode: effectiveMode, masterKey: masterKey) { frac, msg in
-                        Task { @MainActor in
-                            self.busyProgress = frac
-                            self.busyTitle = msg
-                        }
-                    }
-                    await MainActor.run {
-                        self.busyProgress = nil
-                        self.busyTitle = nil
-                        self.statusMessage = "\(record.displayName) locked (\(record.lockMode.shortLabel))"
-                        self.reloadState()
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.busyProgress = nil
-                        self.busyTitle = nil
-                        self.errorMessage = error.localizedDescription
-                    }
-                }
-            }
-        }
+        lockApplications([app], mode: mode)
     }
 
     public func addAndLockCustomApps(urls: [URL], mode: LockMode) {
@@ -494,23 +462,45 @@ public final class AppState: ObservableObject {
                 : "AppLock cannot lock itself."
             return
         }
+        lockApplications(eligible, mode: mode)
+    }
 
+    public func lockApplications(_ apps: [DiscoveredApp], mode: LockMode) {
+        guard isInitialized else {
+            isEnrollmentPresented = true
+            return
+        }
+        let eligible = apps.filter { !$0.isSelfApp }
+        guard !eligible.isEmpty else {
+            errorMessage = "AppLock cannot lock itself."
+            return
+        }
+
+        let homeAppsPrefix = FileManager.default.homeDirectoryForCurrentUser.path + "/Applications/"
         requireAuthenticatedSession { [weak self] masterKey in
             guard let self else { return }
-            self.busyTitle = "Adding & locking \(eligible.count) app(s)..."
+            self.busyTitle = eligible.count == 1
+                ? "Locking \(eligible[0].name)..."
+                : "Locking \(eligible.count) app(s)..."
             self.busyProgress = 0.15
 
             Task.detached(priority: .userInitiated) {
-                var addedCount = 0
+                var lockedCount = 0
+                var lastRecord: LockedAppRecord?
                 var lastError: Error?
                 do {
                     var latestManifest = try self.vaultManager.loadManifest()
                     var customSet = Set(latestManifest.settings.customAppPaths)
                     var settingsChanged = false
-                    for app in eligible where !customSet.contains(app.path) {
-                        customSet.insert(app.path)
-                        latestManifest.settings.customAppPaths.append(app.path)
-                        settingsChanged = true
+                    for app in eligible {
+                        let isStandard = app.path.hasPrefix("/Applications/")
+                            || app.path.hasPrefix("/System/Applications/")
+                            || app.path.hasPrefix(homeAppsPrefix)
+                        if !isStandard && !customSet.contains(app.path) {
+                            customSet.insert(app.path)
+                            latestManifest.settings.customAppPaths.append(app.path)
+                            settingsChanged = true
+                        }
                     }
                     if settingsChanged {
                         try self.vaultManager.saveManifest(latestManifest)
@@ -524,13 +514,14 @@ public final class AppState: ObservableObject {
 
                         let effectiveMode: LockMode = (mode != .instantGuard && app.isSystemProtected) ? .instantGuard : mode
                         do {
-                            _ = try self.vaultManager.lockApp(app, mode: effectiveMode, masterKey: masterKey) { frac, msg in
+                            let record = try self.vaultManager.lockApp(app, mode: effectiveMode, masterKey: masterKey) { frac, msg in
                                 Task { @MainActor in
                                     self.busyProgress = (Double(idx) + frac) / Double(eligible.count)
                                     self.busyTitle = msg
                                 }
                             }
-                            addedCount += 1
+                            lastRecord = record
+                            lockedCount += 1
                         } catch {
                             lastError = error
                         }
@@ -539,17 +530,20 @@ public final class AppState: ObservableObject {
                     lastError = error
                 }
 
-                let finalAdded = addedCount
+                let finalCount = lockedCount
+                let singleRecord = lastRecord
                 let finalError = lastError
                 await MainActor.run {
                     self.busyProgress = nil
                     self.busyTitle = nil
                     if let finalError {
                         self.errorMessage = finalError.localizedDescription
-                    } else if finalAdded == 0 {
-                        self.statusMessage = "Selected app(s) added to Lock Apps list"
+                    } else if finalCount == 1, let singleRecord {
+                        self.statusMessage = "\(singleRecord.displayName) locked (\(singleRecord.lockMode.shortLabel))"
+                    } else if finalCount > 1 {
+                        self.statusMessage = "Locked \(finalCount) app(s)"
                     } else {
-                        self.statusMessage = "Added & locked \(finalAdded) app(s)"
+                        self.statusMessage = "Selected app(s) are already locked"
                     }
                     self.reloadState()
                 }
