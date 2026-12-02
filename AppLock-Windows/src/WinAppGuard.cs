@@ -60,6 +60,7 @@ namespace AppLockWindows
         private readonly object syncLock = new object();
         private List<ProtectedAppEntry> guardedApps = new List<ProtectedAppEntry>();
         private readonly Dictionary<string, DateTime> suppressedUntil = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> missingWindowChecks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<int> unlockedRunningPids = new HashSet<int>();
         private Thread workerThread;
         private volatile bool isRunning;
@@ -112,6 +113,7 @@ namespace AppLockWindows
             lock (syncLock)
             {
                 suppressedUntil[appId] = DateTime.UtcNow.AddSeconds(seconds);
+                missingWindowChecks.Remove(appId);
             }
         }
 
@@ -262,7 +264,8 @@ namespace AppLockWindows
 
         private void CheckUnlockedAppsStillRunning(List<ProtectedAppEntry> unlockedList)
         {
-            var aliveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var aliveWindowNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var runningProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 Process[] procs = Process.GetProcesses();
@@ -270,9 +273,13 @@ namespace AppLockWindows
                 {
                     try
                     {
-                        if (procs[i].MainWindowHandle != IntPtr.Zero)
+                        if (!string.IsNullOrEmpty(procs[i].ProcessName))
                         {
-                            aliveNames.Add(procs[i].ProcessName);
+                            runningProcessNames.Add(procs[i].ProcessName);
+                            if (procs[i].MainWindowHandle != IntPtr.Zero)
+                            {
+                                aliveWindowNames.Add(procs[i].ProcessName);
+                            }
                         }
                     }
                     catch
@@ -289,10 +296,57 @@ namespace AppLockWindows
                 return;
             }
 
+            DateTime nowUtc = DateTime.UtcNow;
             for (int i = 0; i < unlockedList.Count; i++)
             {
                 ProtectedAppEntry app = unlockedList[i];
-                if (!string.IsNullOrEmpty(app.ProcessName) && !aliveNames.Contains(app.ProcessName))
+                if (string.IsNullOrEmpty(app.ProcessName)) continue;
+
+                DateTime graceUntil;
+                lock (syncLock)
+                {
+                    if (suppressedUntil.TryGetValue(app.Id, out graceUntil) && graceUntil > nowUtc)
+                    {
+                        missingWindowChecks[app.Id] = 0;
+                        continue;
+                    }
+                }
+
+                if (aliveWindowNames.Contains(app.ProcessName))
+                {
+                    lock (syncLock)
+                    {
+                        missingWindowChecks[app.Id] = 0;
+                    }
+                    continue;
+                }
+
+                bool processStillInMemory = runningProcessNames.Contains(app.ProcessName);
+                bool shouldTriggerExit = !processStillInMemory;
+                if (processStillInMemory)
+                {
+                    lock (syncLock)
+                    {
+                        int count;
+                        missingWindowChecks.TryGetValue(app.Id, out count);
+                        count++;
+                        missingWindowChecks[app.Id] = count;
+                        if (count >= 3)
+                        {
+                            missingWindowChecks.Remove(app.Id);
+                            shouldTriggerExit = true;
+                        }
+                    }
+                }
+                else
+                {
+                    lock (syncLock)
+                    {
+                        missingWindowChecks.Remove(app.Id);
+                    }
+                }
+
+                if (shouldTriggerExit)
                 {
                     var handler = UnlockedAppExited;
                     if (handler != null) handler(this, app);

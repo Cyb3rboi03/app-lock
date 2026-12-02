@@ -25,10 +25,17 @@ public final class AppGuardMonitor: @unchecked Sendable {
     private var activePromptBundleIDs: Set<String> = []
     private var observers: [NSObjectProtocol] = []
     private var windowWatchTimer: Timer?
+    private var autoRelockOnAppQuit: Bool = true
     private var onPromptUnlock: UnlockPromptCallback?
     private var onStateSync: StateSyncCallback?
 
     public init() {}
+
+    public func setAutoRelockOnAppQuit(_ enabled: Bool) {
+        lock.withLock {
+            autoRelockOnAppQuit = enabled
+        }
+    }
 
     public func updateGuardedApps(_ apps: [LockedAppRecord]) {
         let guardRecords = apps.filter { $0.lockMode == .instantGuard }
@@ -79,48 +86,29 @@ public final class AppGuardMonitor: @unchecked Sendable {
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                 let bundleID = app.bundleIdentifier
             else { return }
+            let shouldAutoRelock = self.lock.withLock { self.autoRelockOnAppQuit }
+            guard shouldAutoRelock else { return }
+
+            // Ignore helper/launcher exits when another instance of the same app stays open.
+            let anotherInstanceRunning = NSRunningApplication
+                .runningApplications(withBundleIdentifier: bundleID)
+                .contains { !$0.isTerminated && $0.processIdentifier != app.processIdentifier }
+            guard !anotherInstanceRunning else { return }
+
             if let terminatedRecord = self.handleApplicationTerminated(bundleIdentifier: bundleID) {
                 let sync = self.lock.withLock { self.onStateSync }
                 sync?(terminatedRecord.id, .locked)
             }
         }
 
-        let hideObs = wsCenter.addObserver(
-            forName: NSWorkspace.didHideApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard
-                let self,
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                let bundleID = app.bundleIdentifier
-            else { return }
-            self.handleApplicationClosedOrHidden(bundleIdentifier: bundleID, runningApp: app)
-        }
-
-        let deactivateObs = wsCenter.addObserver(
-            forName: NSWorkspace.didDeactivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard
-                let self,
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                let bundleID = app.bundleIdentifier
-            else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.checkIfAppClosedAllWindows(bundleIdentifier: bundleID, runningApp: app)
-            }
-        }
-
         lock.withLock {
-            observers = [launchObs, activateObs, termObs, hideObs, deactivateObs]
+            observers = [launchObs, activateObs, termObs]
         }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.windowWatchTimer?.invalidate()
-            let timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 self?.pollUnlockedAppWindows()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -175,57 +163,46 @@ public final class AppGuardMonitor: @unchecked Sendable {
         return record
     }
 
-    private func handleApplicationClosedOrHidden(bundleIdentifier: String, runningApp: NSRunningApplication) {
-        let wasUnlocked = lock.withLock { unlockedBundleIDs.contains(bundleIdentifier) }
-        guard wasUnlocked else { return }
-        if let relocked = relockApp(bundleIdentifier: bundleIdentifier, hideOrTerminate: true) {
-            let sync = lock.withLock { onStateSync }
-            sync?(relocked.id, .locked)
-        }
-    }
-
-    private func checkIfAppClosedAllWindows(bundleIdentifier: String, runningApp: NSRunningApplication) {
-        let checkState = lock.withLock { () -> (unlocked: Bool, since: Date?, sawWindow: Bool) in
-            (unlockedBundleIDs.contains(bundleIdentifier), unlockedSince[bundleIdentifier], sawWindowForBundleID.contains(bundleIdentifier))
-        }
-        guard checkState.unlocked, !runningApp.isTerminated else { return }
-        lock.withLock { _ = sawRunningForBundleID.insert(bundleIdentifier) }
-
-        let pid = runningApp.processIdentifier
-        let hasWindow = Self.hasVisibleStandardWindows(forPID: pid)
-        if hasWindow {
-            lock.withLock { _ = sawWindowForBundleID.insert(bundleIdentifier) }
-            return
-        }
-
-        let elapsed = checkState.since.map { Date().timeIntervalSince($0) } ?? 999
-        if checkState.sawWindow || elapsed >= 8.0 {
-            handleApplicationClosedOrHidden(bundleIdentifier: bundleIdentifier, runningApp: runningApp)
-        }
-    }
-
     private func pollUnlockedAppWindows() {
-        let activeUnlocked = lock.withLock { Array(unlockedBundleIDs) }
-        guard !activeUnlocked.isEmpty else { return }
+        let (activeUnlocked, shouldAutoRelock) = lock.withLock { (Array(unlockedBundleIDs), autoRelockOnAppQuit) }
+        guard shouldAutoRelock, !activeUnlocked.isEmpty else { return }
 
+        let windowPIDs = Self.allPIDsWithStandardWindows()
         var runningMap: [String: pid_t] = [:]
+        var hiddenIDs = Set<String>()
         for bundleID in activeUnlocked {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: { !$0.isTerminated }) {
-                runningMap[bundleID] = running.processIdentifier
+            let runningInstances = NSRunningApplication
+                .runningApplications(withBundleIdentifier: bundleID)
+                .filter { !$0.isTerminated }
+            if runningInstances.isEmpty {
+                continue
+            }
+            if runningInstances.contains(where: { $0.isHidden }) {
+                hiddenIDs.insert(bundleID)
+            }
+            if let matchingWindowApp = runningInstances.first(where: { windowPIDs.contains($0.processIdentifier) }) {
+                runningMap[bundleID] = matchingWindowApp.processIdentifier
+            } else if let primary = runningInstances.first {
+                runningMap[bundleID] = primary.processIdentifier
             }
         }
-        let visiblePIDs = Self.allPIDsWithVisibleStandardWindows()
-        evaluateUnlockedWindowsSnapshot(runningBundleIDs: runningMap, visiblePIDs: visiblePIDs, now: Date())
+        evaluateUnlockedWindowsSnapshot(
+            runningBundleIDs: runningMap,
+            visiblePIDs: windowPIDs,
+            hiddenBundleIDs: hiddenIDs,
+            now: Date()
+        )
     }
 
-    /// Evaluates running processes and visible windows for unlocked apps, respecting cold-launch grace periods.
+    /// Evaluates running processes and windows across all Spaces for unlocked apps, respecting quit preferences and cold-launch grace periods.
     public func evaluateUnlockedWindowsSnapshot(
         runningBundleIDs: [String: pid_t],
         visiblePIDs: Set<pid_t>,
+        hiddenBundleIDs: Set<String> = [],
         now: Date = Date()
     ) {
-        let activeUnlocked = lock.withLock { Array(unlockedBundleIDs) }
-        guard !activeUnlocked.isEmpty else { return }
+        let (activeUnlocked, shouldAutoRelock) = lock.withLock { (Array(unlockedBundleIDs), autoRelockOnAppQuit) }
+        guard shouldAutoRelock, !activeUnlocked.isEmpty else { return }
 
         for bundleID in activeUnlocked {
             let (sawRun, sawWin, since) = lock.withLock {
@@ -235,12 +212,17 @@ public final class AppGuardMonitor: @unchecked Sendable {
 
             if let pid = runningBundleIDs[bundleID] {
                 lock.withLock { _ = sawRunningForBundleID.insert(bundleID) }
+                // Switching to another app via Hide (Cmd+H / Stage Manager / Option-Click) must keep the app unlocked.
+                if hiddenBundleIDs.contains(bundleID) {
+                    continue
+                }
                 if visiblePIDs.contains(pid) {
                     lock.withLock { _ = sawWindowForBundleID.insert(bundleID) }
                     continue
                 }
-                if sawWin || elapsed >= 8.0 {
-                    if let relocked = relockApp(bundleIdentifier: bundleID, hideOrTerminate: true) {
+                // Only auto-lock a still-running app when we previously observed an open window and all real windows have now closed.
+                if sawWin {
+                    if let relocked = relockApp(bundleIdentifier: bundleID, hideOrTerminate: false) {
                         let sync = lock.withLock { onStateSync }
                         sync?(relocked.id, .locked)
                     }
@@ -254,24 +236,46 @@ public final class AppGuardMonitor: @unchecked Sendable {
         }
     }
 
-    private static func hasVisibleStandardWindows(forPID pid: pid_t) -> Bool {
-        allPIDsWithVisibleStandardWindows().contains(pid)
+    /// Filters WindowServer entries to distinguish real application windows (on any Space or minimized) from macOS menu bars and offscreen backing stubs.
+    public static func isStandardApplicationWindow(
+        bounds: CGRect,
+        layer: Int,
+        alpha: Double,
+        isOnscreen: Bool
+    ) -> Bool {
+        guard layer == 0, alpha > 0.01 else { return false }
+        guard bounds.width >= 80, bounds.height >= 80 else { return false }
+        // Exclude macOS per-Space menu bar windows pinned at y == 0.
+        if bounds.origin.y <= 1 && bounds.height <= 48 && bounds.width >= 300 {
+            return false
+        }
+        // Exclude AppKit's offscreen default 500x500 backing window at x == 0 when no window is onscreen.
+        if !isOnscreen
+            && abs(bounds.origin.x) < 1.0
+            && abs(bounds.width - 500.0) < 0.5
+            && abs(bounds.height - 500.0) < 0.5 {
+            return false
+        }
+        return true
     }
 
-    private static func allPIDsWithVisibleStandardWindows() -> Set<pid_t> {
-        guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+    private static func allPIDsWithStandardWindows() -> Set<pid_t> {
+        // Use .optionAll rather than .optionOnScreenOnly so windows on other Spaces, behind full-screen apps, or minimized stay detected.
+        guard let infoList = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         var pids = Set<pid_t>()
         for entry in infoList {
             let layer = (entry[kCGWindowLayer as String] as? Int) ?? -1
-            guard layer == 0 else { continue }
-            guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t else { continue }
-            if let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
-               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-               rect.width >= 32 && rect.height >= 32 {
-                pids.insert(pid)
-            }
+            let alpha = (entry[kCGWindowAlpha as String] as? Double) ?? 1.0
+            let isOnscreen = (entry[kCGWindowIsOnscreen as String] as? Bool) ?? false
+            guard
+                let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+                let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
+                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                isStandardApplicationWindow(bounds: rect, layer: layer, alpha: alpha, isOnscreen: isOnscreen)
+            else { continue }
+            pids.insert(pid)
         }
         return pids
     }
@@ -339,11 +343,14 @@ public final class AppGuardMonitor: @unchecked Sendable {
         guard activateInWorkspace else { return }
 
         DispatchQueue.main.async {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first {
+            let activeInstances = NSRunningApplication
+                .runningApplications(withBundleIdentifier: bundleIdentifier)
+                .filter { !$0.isTerminated }
+            for running in activeInstances {
                 running.unhide()
                 running.activate(options: [.activateAllWindows])
             }
-            if let appPath {
+            if activeInstances.isEmpty, let appPath {
                 let url = URL(fileURLWithPath: appPath)
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = true

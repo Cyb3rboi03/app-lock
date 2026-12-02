@@ -92,6 +92,46 @@ struct AppGuardMonitorTests {
         #expect(!monitor.isCurrentlyUnlocked(bundleIdentifier: "com.apple.Safari"))
     }
 
+    @Test("Switching apps, hiding, Spaces, or background running never falsely relocks an unlocked app")
+    func switchAndMultiSpacePreservation() {
+        let monitor = AppGuardMonitor()
+        let record = LockedAppRecord(
+            displayName: "WhatsApp",
+            bundleIdentifier: "net.whatsapp.WhatsApp",
+            originalPath: "/Applications/WhatsApp.app",
+            vaultFileName: "",
+            lockMode: .instantGuard,
+            originalSizeBytes: 0,
+            encryptedSizeBytes: 0,
+            plaintextArchiveSHA256: "",
+            needsAdminPrivileges: false
+        )
+        monitor.updateGuardedApps([record])
+
+        // Real window in another Space (isOnscreen = false) is recognized as open; menu bars and offscreen 500x500 stubs are excluded
+        #expect(AppGuardMonitor.isStandardApplicationWindow(bounds: CGRect(x: 215, y: 38, width: 1495, height: 1074), layer: 0, alpha: 1.0, isOnscreen: false))
+        #expect(!AppGuardMonitor.isStandardApplicationWindow(bounds: CGRect(x: 0, y: 0, width: 1710, height: 38), layer: 0, alpha: 1.0, isOnscreen: false))
+        #expect(!AppGuardMonitor.isStandardApplicationWindow(bounds: CGRect(x: 0, y: 612, width: 500, height: 500), layer: 0, alpha: 1.0, isOnscreen: false))
+        #expect(!AppGuardMonitor.isStandardApplicationWindow(bounds: CGRect(x: 0, y: 612, width: 64, height: 64), layer: 0, alpha: 1.0, isOnscreen: false))
+
+        // 1. Switching to another app / hiding (Cmd+H / Stage Manager) must keep the unlocked app unlocked
+        monitor.markUnlocked(bundleIdentifier: "net.whatsapp.WhatsApp", appPath: record.originalPath, activateInWorkspace: false)
+        monitor.evaluateUnlockedWindowsSnapshot(runningBundleIDs: ["net.whatsapp.WhatsApp": 901], visiblePIDs: [901], now: Date().addingTimeInterval(1.0))
+        monitor.evaluateUnlockedWindowsSnapshot(runningBundleIDs: ["net.whatsapp.WhatsApp": 901], visiblePIDs: [], hiddenBundleIDs: ["net.whatsapp.WhatsApp"], now: Date().addingTimeInterval(2.0))
+        #expect(monitor.isCurrentlyUnlocked(bundleIdentifier: "net.whatsapp.WhatsApp"))
+
+        // 2. A running background/menu-bar/helper app that hasn't registered a main-PID window stays unlocked past 8s while running
+        monitor.markUnlocked(bundleIdentifier: "net.whatsapp.WhatsApp", appPath: record.originalPath, activateInWorkspace: false)
+        monitor.evaluateUnlockedWindowsSnapshot(runningBundleIDs: ["net.whatsapp.WhatsApp": 902], visiblePIDs: [], now: Date().addingTimeInterval(15.0))
+        #expect(monitor.isCurrentlyUnlocked(bundleIdentifier: "net.whatsapp.WhatsApp"))
+
+        // 3. Disabling autoRelockOnAppQuit keeps the unlocked session open even when windows disappear or exit
+        monitor.setAutoRelockOnAppQuit(false)
+        monitor.evaluateUnlockedWindowsSnapshot(runningBundleIDs: ["net.whatsapp.WhatsApp": 902], visiblePIDs: [902], now: Date().addingTimeInterval(16.0))
+        monitor.evaluateUnlockedWindowsSnapshot(runningBundleIDs: [:], visiblePIDs: [], now: Date().addingTimeInterval(17.0))
+        #expect(monitor.isCurrentlyUnlocked(bundleIdentifier: "net.whatsapp.WhatsApp"))
+    }
+
     @Test("Instant Guard lock, unlock, password change, and removal work on SIP-flagged apps")
     func instantGuardInVaultManager() throws {
         let root = FileManager.default.temporaryDirectory

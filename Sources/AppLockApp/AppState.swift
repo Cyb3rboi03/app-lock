@@ -151,6 +151,7 @@ public final class AppState: ObservableObject {
                 let loaded = try vaultManager.loadManifest()
                 manifest = loaded
                 appGuardMonitor.updateGuardedApps(loaded.apps)
+                appGuardMonitor.setAutoRelockOnAppQuit(loaded.settings.autoRelockOnAppQuit)
                 faceEngine.reloadCoreMLModel(
                     modelsDirectory: vaultManager.modelsDirectory,
                     explicitModelURL: loaded.settings.coreMLModelPath.map { URL(fileURLWithPath: $0) }
@@ -223,6 +224,7 @@ public final class AppState: ObservableObject {
             onAppTerminated: { [weak self] appID, reason in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    guard self.manifest?.settings.autoRelockOnAppQuit ?? true else { return }
                     try? self.vaultManager.relockApp(id: appID, terminateIfRunning: false, reason: reason)
                     self.reloadState()
                 }
@@ -978,7 +980,7 @@ public final class AppState: ObservableObject {
     public func relockRunningApp(appID: UUID) {
         do {
             if let rec = manifest?.apps.first(where: { $0.id == appID }), rec.lockMode == .instantGuard {
-                _ = appGuardMonitor.relockAll(hideRunning: true)
+                _ = appGuardMonitor.relockApp(bundleIdentifier: rec.bundleIdentifier, hideOrTerminate: true)
             }
             try vaultManager.relockApp(id: appID, terminateIfRunning: true, reason: "Locked manually by owner")
             processMonitor.untrack(appID: appID)
